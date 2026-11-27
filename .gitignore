@@ -1,0 +1,48 @@
+# Rahasia
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Model biner
+models/*.task
+models/*.tflite
+models/*.bin
+
+# Log, rekaman, data lokal
+logs/
+*.log
+recordings/
+*.wav
+*.mp4
+tests/bench/results/
+
+# Tauri / frontend
+ui/node_modules/
+ui/dist/
+ui/src-tauri/target/
+ui/src-tauri/gen/
+
+# Editor
+.vscode/
+.idea/
+*.swp
