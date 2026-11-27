@@ -1,0 +1,56 @@
+"""Unit tests for core.config."""
+
+from pathlib import Path
+
+import pytest
+
+from core.config import PROJECT_ROOT, ConfigError, load_config
+
+EXAMPLE = PROJECT_ROOT / ".env.example"
+
+
+def test_env_example_is_valid_and_inline_comments_are_stripped() -> None:
+    cfg = load_config(EXAMPLE, environ={})
+    assert cfg.offline_mode is False
+    assert cfg.send_audio is False
+    assert cfg.camera_fps == 30
+    assert cfg.low_light_threshold == 40
+    assert cfg.face_model_path == PROJECT_ROOT / "models/face_landmarker.task"
+
+
+def test_defaults_when_env_file_missing(tmp_path: Path) -> None:
+    cfg = load_config(tmp_path / "missing.env", environ={})
+    assert cfg.gesture_hold_ms == 150
+    assert cfg.ws_host == "127.0.0.1"
+
+
+def test_environment_overrides_file() -> None:
+    cfg = load_config(EXAMPLE, environ={"GESTRA_CAMERA_FPS": "60"})
+    assert cfg.camera_fps == 60
+
+
+def test_all_errors_are_reported_together() -> None:
+    env = {"GESTRA_CAMERA_FPS": "abc", "GESTRA_BLINK_THRESHOLD": "2", "GESTRA_SEND_AUDIO": "maybe"}
+    with pytest.raises(ConfigError) as info:
+        load_config(None, environ=env)
+    msg = str(info.value)
+    for key in env:
+        assert key in msg
+
+
+def test_bridge_host_must_be_local() -> None:
+    with pytest.raises(ConfigError):
+        load_config(None, environ={"GESTRA_WS_HOST": "0.0.0.0"})
+
+
+def test_double_blink_window_must_exceed_blink_min() -> None:
+    env = {"GESTRA_BLINK_MIN_MS": "700", "GESTRA_DOUBLE_BLINK_WINDOW_MS": "600"}
+    with pytest.raises(ConfigError):
+        load_config(None, environ=env)
+
+
+def test_api_key_never_in_repr() -> None:
+    secret = "AIza-test-not-a-real-key"
+    cfg = load_config(None, environ={"GEMINI_API_KEY": secret})
+    assert cfg.gemini_api_key == secret
+    assert secret not in repr(cfg)
