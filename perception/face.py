@@ -44,6 +44,14 @@ def head_pose_from_matrix(matrix: np.ndarray, timestamp_ms: float = 0.0) -> Head
     return HeadPose(yaw=yaw, pitch=pitch, roll=roll, timestamp_ms=timestamp_ms)
 
 
+def eyes_closed(blink_left: float, blink_right: float, threshold: float) -> bool:
+    """Eyes count as closed when the mean blink score reaches `threshold`.
+
+    The mean (not min) tolerates asymmetric scores caused by a low webcam angle.
+    """
+    return (blink_left + blink_right) / 2.0 >= threshold
+
+
 class DoubleBlinkDetector:
     """Click on a deliberate double blink; natural blinks and long eye closures are ignored.
 
@@ -152,7 +160,7 @@ class FaceTracker:
             pose=pose,
             blink_left=left,
             blink_right=right,
-            eyes_closed=min(left, right) >= self.blink_threshold,
+            eyes_closed=eyes_closed(left, right, self.blink_threshold),
             landmarks=landmarks,
         )
 

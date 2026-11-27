@@ -73,6 +73,7 @@ class Config:
     gesture_release_ms: float
     pause_hold_ms: float
     scroll_speed: float
+    scroll_exit_cooldown_ms: float
 
     # Executor
     failsafe_margin_px: int
@@ -255,16 +256,16 @@ _SPECS: tuple[_Spec, ...] = (
         "GESTRA_BLINK_THRESHOLD",
         "blink_threshold",
         _parse_float,
-        "0.5",
+        "0.32",
         lambda v: 0 < v < 1,
         "> 0 dan < 1",
     ),
-    _Spec("GESTRA_BLINK_MIN_MS", "blink_min_ms", _parse_float, "120", _non_negative, ">= 0"),
+    _Spec("GESTRA_BLINK_MIN_MS", "blink_min_ms", _parse_float, "60", _non_negative, ">= 0"),
     _Spec(
         "GESTRA_DOUBLE_BLINK_WINDOW_MS",
         "double_blink_window_ms",
         _parse_float,
-        "600",
+        "800",
         _positive,
         "> 0",
     ),
@@ -295,6 +296,14 @@ _SPECS: tuple[_Spec, ...] = (
     ),
     _Spec("GESTRA_PAUSE_HOLD_MS", "pause_hold_ms", _parse_float, "1000", _non_negative, ">= 0"),
     _Spec("GESTRA_SCROLL_SPEED", "scroll_speed", _parse_float, "30", _positive, "> 0"),
+    _Spec(
+        "GESTRA_SCROLL_EXIT_COOLDOWN_MS",
+        "scroll_exit_cooldown_ms",
+        _parse_float,
+        "300",
+        _non_negative,
+        ">= 0",
+    ),
     _Spec(
         "GESTRA_FAILSAFE_MARGIN_PX", "failsafe_margin_px", _parse_int, "4", _between(1, 50), "1-50"
     ),

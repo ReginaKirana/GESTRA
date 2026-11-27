@@ -4,7 +4,7 @@ import pytest
 
 from core.events import GesturePhase, GestureType
 from core.state_machine import IntentState, IntentStateMachine, Transition
-from perception.face import DoubleBlinkDetector
+from perception.face import DoubleBlinkDetector, eyes_closed
 from perception.hand import GestureRecognizer
 
 S = IntentState
@@ -172,7 +172,9 @@ def test_cooldown_after_double_blink() -> None:
 
 
 def make_recognizer() -> GestureRecognizer:
-    return GestureRecognizer(hold_ms=150, cooldown_ms=400, release_ms=100, pause_hold_ms=1000)
+    return GestureRecognizer(
+        hold_ms=150, cooldown_ms=400, release_ms=100, pause_hold_ms=1000, scroll_exit_ms=300
+    )
 
 
 def run_gesture(rec: GestureRecognizer, raw: GestureType, start: float, end: float):
@@ -224,3 +226,53 @@ def test_switching_gesture_during_candidate_restarts() -> None:
     events = run_gesture(rec, GestureType.TWO_FINGER, 110, 300)
     starts = [e for e in events if e.phase is GesturePhase.START]
     assert len(starts) == 1 and starts[0].gesture is GestureType.TWO_FINGER
+
+
+def test_eyes_closed_uses_mean_of_both_eyes() -> None:
+    assert eyes_closed(0.52, 0.24, 0.32)  # asymmetric scores from a low webcam angle
+    assert not eyes_closed(0.30, 0.20, 0.32)
+    assert eyes_closed(0.32, 0.32, 0.32)
+
+
+def test_double_blink_with_short_blinks_and_wide_window() -> None:
+    det = DoubleBlinkDetector(blink_min_ms=60, window_ms=800, cooldown_ms=400)
+    assert blink(det, 0, 50) == []  # shorter than 60 ms: ignored
+    assert blink(det, 200, 80) == []
+    assert len(blink(det, 900, 80)) == 1  # second blink starts 620 ms after the first ended
+
+
+def _phases(events, gesture: GestureType) -> list[GesturePhase]:
+    return [e.phase for e in events if e.gesture is gesture]
+
+
+def test_clutch_fist_after_scroll_does_not_start_drag() -> None:
+    rec = make_recognizer()
+    run_gesture(rec, GestureType.TWO_FINGER, 0, 500)
+    # Fold fingers and bring the hand back down, holding the fist for a long time.
+    events = run_gesture(rec, GestureType.FIST, 510, 2500)
+    assert GesturePhase.START not in _phases(events, GestureType.FIST)
+    assert rec.fist_suppressed
+
+
+def test_fist_inside_exit_window_after_relaxed_hand_is_ignored() -> None:
+    rec = make_recognizer()
+    run_gesture(rec, GestureType.TWO_FINGER, 0, 500)
+    run_gesture(rec, GestureType.NONE, 510, 620)  # END at ~610, window until ~910
+    events = run_gesture(rec, GestureType.FIST, 630, 2000)
+    assert GesturePhase.START not in _phases(events, GestureType.FIST)
+
+
+def test_fresh_fist_after_clutch_still_drags() -> None:
+    rec = make_recognizer()
+    run_gesture(rec, GestureType.TWO_FINGER, 0, 500)
+    run_gesture(rec, GestureType.FIST, 510, 900)  # clutch (suppressed)
+    run_gesture(rec, GestureType.NONE, 910, 1500)  # open hand, window and cooldown over
+    events = run_gesture(rec, GestureType.FIST, 1510, 1800)
+    assert _phases(events, GestureType.FIST)[0] is GesturePhase.START
+    assert not rec.fist_suppressed
+
+
+def test_fist_without_prior_scroll_is_unaffected() -> None:
+    rec = make_recognizer()
+    events = run_gesture(rec, GestureType.FIST, 0, 300)
+    assert _phases(events, GestureType.FIST)[0] is GesturePhase.START

@@ -136,3 +136,12 @@ def test_view_only_never_touches_mouse() -> None:
     status = run(ctrl, 0, 1000, GestureType.PINCH)
     assert status.mode is ControlMode.VIEW_ONLY
     assert "simulasi" in status.last_action
+
+
+def test_scroll_clutch_does_not_trigger_drag(setup) -> None:
+    ctrl, backend = setup
+    run(ctrl, 0, 300, GestureType.TWO_FINGER, y=0.5)
+    run(ctrl, 333, 900, GestureType.TWO_FINGER, y=0.3)  # scroll up
+    run(ctrl, 933, 2500, GestureType.FIST, y=0.6)  # fold fingers, move hand back down
+    assert not ctrl.dragging
+    assert "down" not in kinds(backend)

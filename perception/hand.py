@@ -87,11 +87,19 @@ class GestureRecognizer:
     """Debounces raw gesture labels into START / HOLD / END events via `IntentStateMachine`."""
 
     def __init__(
-        self, hold_ms: float, cooldown_ms: float, release_ms: float, pause_hold_ms: float
+        self,
+        hold_ms: float,
+        cooldown_ms: float,
+        release_ms: float,
+        pause_hold_ms: float,
+        scroll_exit_ms: float = 0.0,
     ) -> None:
         self.pause_hold_ms = pause_hold_ms
+        self.scroll_exit_ms = scroll_exit_ms
         self._sm = IntentStateMachine(hold_ms, cooldown_ms, release_ms)
         self.label = GestureType.NONE
+        self._scroll_exit_until = -math.inf
+        self._fist_suppressed = False
 
     @classmethod
     def from_config(cls, cfg: Config) -> GestureRecognizer:
@@ -101,7 +109,27 @@ class GestureRecognizer:
             cfg.gesture_cooldown_ms,
             cfg.gesture_release_ms,
             cfg.pause_hold_ms,
+            cfg.scroll_exit_cooldown_ms,
         )
+
+    @property
+    def fist_suppressed(self) -> bool:
+        """True while a fist is ignored as part of the post-scroll clutch."""
+        return self._fist_suppressed
+
+    def _filter_scroll_exit(self, raw: GestureType, now_ms: float) -> GestureType:
+        """Ignore a fist that starts within `scroll_exit_ms` after scrolling stops.
+
+        A fist that began in that window stays ignored until the hand leaves the fist
+        pose, so the clutch motion (fold fingers, move hand back) can never start a drag.
+        """
+        if raw is GestureType.FIST:
+            if now_ms < self._scroll_exit_until:
+                self._fist_suppressed = True
+            return GestureType.NONE if self._fist_suppressed else raw
+        if now_ms >= self._scroll_exit_until:
+            self._fist_suppressed = False
+        return raw
 
     @property
     def state(self) -> IntentState:
@@ -116,6 +144,8 @@ class GestureRecognizer:
         """Return to IDLE without emitting events."""
         self._sm.reset()
         self.label = GestureType.NONE
+        self._scroll_exit_until = -math.inf
+        self._fist_suppressed = False
 
     def _hold_for(self, gesture: GestureType) -> float | None:
         return self.pause_hold_ms if gesture is GestureType.OPEN_PALM else None
@@ -131,6 +161,7 @@ class GestureRecognizer:
         self, raw: GestureType, now_ms: float, position: tuple[float, float] | None = None
     ) -> list[GestureEvent]:
         """Feed one raw label; returns the debounced events for this frame."""
+        raw = self._filter_scroll_exit(raw, now_ms)
         if self._sm.state is IntentState.IDLE:
             return self._start(raw, now_ms, position) if raw is not GestureType.NONE else []
 
@@ -141,6 +172,10 @@ class GestureRecognizer:
         if tr is Transition.CONFIRMED:
             return [GestureEvent(label, GesturePhase.START, now_ms, position)]
         if tr is Transition.RELEASED:
+            if label is GestureType.TWO_FINGER:
+                self._scroll_exit_until = now_ms + self.scroll_exit_ms
+                if raw is GestureType.FIST:  # clutch already started
+                    self._fist_suppressed = True
             return [GestureEvent(label, GesturePhase.END, now_ms, position)]
         if tr in (Transition.REJECTED, Transition.READY):
             self.label = GestureType.NONE

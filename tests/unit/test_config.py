@@ -16,12 +16,17 @@ def test_env_example_is_valid_and_inline_comments_are_stripped() -> None:
     assert cfg.camera_fps == 30
     assert cfg.low_light_threshold == 40
     assert cfg.face_model_path == PROJECT_ROOT / "models/face_landmarker.task"
+    assert cfg.blink_threshold == 0.32
+    assert cfg.blink_min_ms == 60
+    assert cfg.double_blink_window_ms == 800
+    assert cfg.scroll_exit_cooldown_ms == 300
 
 
 def test_defaults_when_env_file_missing(tmp_path: Path) -> None:
     cfg = load_config(tmp_path / "missing.env", environ={})
     assert cfg.gesture_hold_ms == 150
     assert cfg.ws_host == "127.0.0.1"
+    assert (cfg.blink_threshold, cfg.blink_min_ms, cfg.double_blink_window_ms) == (0.32, 60, 800)
 
 
 def test_environment_overrides_file() -> None:

@@ -168,7 +168,8 @@ class Hud:
                 WHITE if face.detected else RED,
             ),
             (
-                f"Mata L{face.blink_left:.2f} R{face.blink_right:.2f}  Kedip: {status.blink_state}",
+                f"Mata L{face.blink_left:.2f} R{face.blink_right:.2f} "
+                f"rata {(face.blink_left + face.blink_right) / 2:.2f}  Kedip: {status.blink_state}",
                 AMBER if face.eyes_closed else WHITE,
             ),
             (
