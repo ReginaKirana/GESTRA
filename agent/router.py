@@ -22,7 +22,9 @@ from core.events import ActionRequest, CommandIntent
 
 log = logging.getLogger(__name__)
 
-_SPLIT = re.compile(r"\s*(?:,\s*)?\b(?:lalu|kemudian|terus|setelah itu|habis itu|dan juga)\b\s*", re.I)
+_SPLIT = re.compile(
+    r"\s*(?:,\s*)?\b(?:lalu|kemudian|terus|setelah itu|habis itu|dan juga)\b\s*", re.I
+)
 
 
 @dataclass(frozen=True, slots=True)

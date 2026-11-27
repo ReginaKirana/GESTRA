@@ -124,8 +124,7 @@ def prepare_quit_app(args: dict[str, Any], ctx: ToolContext) -> Prepared:
     name = args["name"]
     script = [
         "on run argv",
-        "if application (item 1 of argv) is running then "
-        "tell application (item 1 of argv) to quit",
+        "if application (item 1 of argv) is running then tell application (item 1 of argv) to quit",
         "end run",
     ]
 
@@ -294,7 +293,7 @@ def prepare_set_dark_mode(args: dict[str, Any], ctx: ToolContext) -> Prepared:
     """Change the system appearance (a system setting: risky)."""
     enabled = bool(args["enabled"])
     script = [
-        "tell application \"System Events\" to tell appearance preferences "
+        'tell application "System Events" to tell appearance preferences '
         f"to set dark mode to {'true' if enabled else 'false'}"
     ]
 
@@ -303,9 +302,7 @@ def prepare_set_dark_mode(args: dict[str, Any], ctx: ToolContext) -> Prepared:
             return _failed("Gagal mengubah tampilan (periksa izin Otomatisasi)")
         return _done("Mode gelap aktif" if enabled else "Mode terang aktif")
 
-    return Prepared(
-        "Ubah pengaturan sistem: " + ("mode gelap" if enabled else "mode terang"), run
-    )
+    return Prepared("Ubah pengaturan sistem: " + ("mode gelap" if enabled else "mode terang"), run)
 
 
 def prepare_tell_time(args: dict[str, Any], ctx: ToolContext) -> Prepared:
@@ -343,9 +340,7 @@ def prepare_cursor_control(args: dict[str, Any], ctx: ToolContext) -> Prepared:
 def prepare_compose_email(args: dict[str, Any], ctx: ToolContext) -> Prepared:
     """Open a new email DRAFT (nothing is sent)."""
     to = args.get("to", "")
-    query = "&".join(
-        f"{k}={quote(v)}" for k in ("subject", "body") if (v := args.get(k, ""))
-    )
+    query = "&".join(f"{k}={quote(v)}" for k in ("subject", "body") if (v := args.get(k, "")))
     url = f"mailto:{quote(to, safe='@.+')}" + (f"?{query}" if query else "")
 
     def run() -> ActionResult:

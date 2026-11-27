@@ -9,8 +9,17 @@ from __future__ import annotations
 import cv2
 import numpy as np
 
+from core.assistant import AssistantStatus
 from core.controller import ControllerStatus
-from core.events import CameraFrame, ControlMode, FaceObservation, HandObservation, LightingStatus
+from core.events import (
+    ActionStatus,
+    CameraFrame,
+    ControlMode,
+    FaceObservation,
+    HandObservation,
+    LightingStatus,
+    VoiceState,
+)
 from core.state_machine import IntentState
 from utils.telemetry import TelemetrySnapshot
 
@@ -38,6 +47,38 @@ _STATE_COLOR = {
     IntentState.CONFIRMED: GREEN,
     IntentState.COOLDOWN: CYAN,
 }
+
+PANEL_WIDTH = 340
+_VOICE_COLOR = {
+    VoiceState.IDLE: CYAN,
+    VoiceState.RECORDING: RED,
+    VoiceState.CONFIRMING: AMBER,
+    VoiceState.UNAVAILABLE: GREY,
+    VoiceState.LOADING: GREY,
+}
+_STEP_STYLE = {
+    ActionStatus.PLANNED: ("[ ]", GREY),
+    ActionStatus.RUNNING: ("[>]", CYAN),
+    ActionStatus.AWAITING_CONFIRMATION: ("[?]", AMBER),
+    ActionStatus.DONE: ("[v]", GREEN),
+    ActionStatus.CANCELLED: ("[x]", AMBER),
+    ActionStatus.FAILED: ("[!]", RED),
+    ActionStatus.SKIPPED: ("[-]", GREY),
+}
+
+
+def _wrap(text: str, width: int) -> list[str]:
+    words, lines, cur = text.split(), [], ""
+    for word in words:
+        if cur and len(cur) + 1 + len(word) > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = f"{cur} {word}".strip()
+    if cur:
+        lines.append(cur)
+    return lines or [""]
+
 
 HAND_CONNECTIONS = (
     (0, 1), (1, 2), (2, 3), (3, 4),
@@ -125,6 +166,7 @@ class Hud:
         lighting: LightingStatus,
         status: ControllerStatus,
         snap: TelemetrySnapshot,
+        assistant: AssistantStatus | None = None,
     ) -> int:
         """Draw one HUD frame; returns the key code pressed (or -1)."""
         img = self._canvas(frame)
@@ -216,8 +258,89 @@ class Hud:
         cv2.rectangle(img, (0, h - 22), (w, h), (0, 0, 0), -1)
         _text(img, "Q keluar  P jeda  C kalibrasi  V video  R lepas darurat", (8, h - 7), GREY)
 
+        if assistant is not None:
+            if assistant.pending is not None:
+                self._draw_confirmation(img, assistant)
+            img = np.hstack([img, self._assistant_panel(h, assistant)])
+
         cv2.imshow(WINDOW, img)
         return cv2.waitKey(1) & 0xFF
+
+    @staticmethod
+    def _assistant_panel(h: int, a: AssistantStatus) -> np.ndarray:
+        panel = np.empty((h, PANEL_WIDTH, 3), dtype=np.uint8)
+        panel[:] = (24, 14, 10)
+        cv2.line(panel, (0, 0), (0, h), GREY, 1)
+        color = _VOICE_COLOR.get(a.state, WHITE)
+        cv2.rectangle(panel, (0, 0), (PANEL_WIDTH, 24), (0, 0, 0), -1)
+        _text(panel, f"SUARA: {a.state.value}", (8, 17), color, 0.5)
+
+        y = 44
+        if a.state is VoiceState.RECORDING:
+            _text(panel, f"Merekam {a.recording_s:4.1f} s", (8, y), RED)
+            bar = int(min(1.0, a.level * 8) * (PANEL_WIDTH - 120))
+            cv2.rectangle(panel, (110, y - 10), (110 + bar, y - 2), RED, -1)
+        else:
+            _text(panel, f"Tekan {a.ptt_hint} untuk bicara", (8, y), GREY)
+        y += 24
+        for label, value, col in (
+            ("Anda", a.transcript or "-", WHITE),
+            (
+                "Rute",
+                (f"{a.origin} ({a.score:.2f})" if a.origin == "offline" else a.origin) or "-",
+                CYAN,
+            ),
+        ):
+            for line in _wrap(f"{label}: {value}", 40)[:3]:
+                _text(panel, line, (8, y), col)
+                y += 17
+            y += 4
+
+        _text(panel, "Rencana langkah:", (8, y), GREY)
+        y += 18
+        for i, step in enumerate(a.steps[:6], 1):
+            icon, col = _STEP_STYLE.get(step.status, ("[ ]", GREY))
+            _text(panel, f"{icon} {i}. {step.label}"[:44], (8, y), col)
+            y += 17
+            if step.message and step.status is not ActionStatus.PLANNED:
+                _text(panel, f"     {step.message}"[:46], (8, y), GREY, 0.38)
+                y += 15
+        if not a.steps:
+            _text(panel, "-", (8, y), GREY)
+            y += 17
+
+        if a.message:
+            y = max(y + 6, h - 70)
+            for line in _wrap(a.message, 42)[:3]:
+                _text(panel, line, (8, y), AMBER)
+                y += 17
+        _text(panel, "SPASI bicara   Y ya   N batal", (8, h - 7), GREY)
+        return panel
+
+    @staticmethod
+    def _draw_confirmation(img: np.ndarray, a: AssistantStatus) -> None:
+        assert a.pending is not None
+        h, w = img.shape[:2]
+        x0, y0, x1, y1 = 20, h // 2 - 95, w - 20, h // 2 + 95
+        overlay = img.copy()
+        cv2.rectangle(overlay, (x0, y0), (x1, y1), (20, 20, 20), -1)
+        img[:] = cv2.addWeighted(overlay, 0.85, img, 0.15, 0)
+        cv2.rectangle(img, (x0, y0), (x1, y1), AMBER, 2)
+        _text(img, "KONFIRMASI DIPERLUKAN", (x0 + 12, y0 + 24), AMBER, 0.6)
+        y = y0 + 50
+        for line in _wrap(a.pending.summary, 60)[:2]:
+            _text(img, line, (x0 + 12, y), WHITE, 0.5)
+            y += 20
+        for d in a.pending.details[:4]:
+            _text(img, f"- {d}"[:70], (x0 + 18, y), GREY)
+            y += 16
+        _text(
+            img,
+            f"Ucapkan YA / BATAL, jempol / telapak, atau Y / N   ({a.pending_remaining_s:.0f} s)",
+            (x0 + 12, y1 - 12),
+            CYAN,
+            0.42,
+        )
 
     def close(self) -> None:
         """Destroy the HUD window."""

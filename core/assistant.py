@@ -94,7 +94,8 @@ class VoiceAssistant:
         """Start worker threads (STT model loads in the background)."""
         self._running = True
         self._update(ptt_hint=ptt_hint)
-        for target, name in ((self._stt_worker, "gestra-stt"), (self._agent_worker, "gestra-agent")):
+        workers = ((self._stt_worker, "gestra-stt"), (self._agent_worker, "gestra-agent"))
+        for target, name in workers:
             t = threading.Thread(target=target, name=name, daemon=True)
             t.start()
             self._threads.append(t)

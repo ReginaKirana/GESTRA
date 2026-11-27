@@ -353,9 +353,7 @@ _SPECS: tuple[_Spec, ...] = (
         "int8/int8_float32/float32",
     ),
     _Spec("GESTRA_STT_BEAM_SIZE", "stt_beam_size", _parse_int, "1", _between(1, 10), "1-10"),
-    _Spec(
-        "GESTRA_PTT_MAX_SECONDS", "ptt_max_seconds", _parse_float, "10", _between(1, 60), "1-60"
-    ),
+    _Spec("GESTRA_PTT_MAX_SECONDS", "ptt_max_seconds", _parse_float, "10", _between(1, 60), "1-60"),
     _Spec(
         "GESTRA_MAX_FILES_PER_ACTION",
         "max_files_per_action",

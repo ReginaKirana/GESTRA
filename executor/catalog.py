@@ -33,7 +33,10 @@ def build_catalog() -> dict[str, ToolSpec]:
             risk_check=system.url_is_payment,
         ),
         ToolSpec(
-            "web_search", Cat.WEB, False, {"query": P("string", "Kata kunci")},
+            "web_search",
+            Cat.WEB,
+            False,
+            {"query": P("string", "Kata kunci")},
             system.prepare_web_search,
         ),  # fmt: skip
         # file
@@ -92,7 +95,9 @@ def build_catalog() -> dict[str, ToolSpec]:
             False,
             {
                 "direction": P("string", "Arah", enum=("up", "down")),
-                "steps": P("integer", "Jumlah langkah 1-16", False, minimum=1, maximum=16, default=2),
+                "steps": P(
+                    "integer", "Jumlah langkah 1-16", False, minimum=1, maximum=16, default=2
+                ),
             },
             system.prepare_brightness_change,
         ),

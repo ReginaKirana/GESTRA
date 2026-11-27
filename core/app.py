@@ -1,13 +1,27 @@
-"""Application lifecycle for M1: wire camera -> landmarkers -> controller -> mouse + HUD."""
+"""Application lifecycle: camera -> landmarkers -> controller -> mouse, voice agent, HUD."""
 
 from __future__ import annotations
 
 import logging
+import queue
 import time
+from collections.abc import Callable
 
-from core.config import Config
-from core.controller import Controller
+from agent.gemini_client import GeminiClient
+from agent.offline_matcher import OfflineMatcher, command_vocabulary, installed_apps
+from agent.router import Router
+from agent.stt import AudioRecorder, GlobalHotkey, LocalSTT
+from agent.tools import tool_declarations
+from core.assistant import VoiceAssistant
+from core.config import Config, stt_model_path, whisper_language
+from core.controller import ConfirmationHooks, Controller
+from core.events import ActionResult, ActionStatus, ConfirmSource
+from executor.audit import AuditLog
+from executor.catalog import build_catalog
 from executor.mouse import MouseController, create_mouse, main_screen_size
+from executor.registry import ToolContext
+from executor.safety_gate import SafetyGate
+from executor.tool_executor import ToolExecutor
 from perception.camera import Camera, CameraError
 from perception.cursor import CursorMapper
 from perception.face import DoubleBlinkDetector, FaceTracker, ModelNotFoundError
@@ -20,12 +34,82 @@ from utils.telemetry import Telemetry
 log = logging.getLogger(__name__)
 
 _KEY_QUIT = {ord("q"), ord("Q"), 27}
+_KEY_SPACE = 32
+
+MainThreadQueue = queue.Queue[Callable[[], None]]
+
+
+def _build_assistant(cfg: Config, main_q: MainThreadQueue) -> tuple[VoiceAssistant, str]:
+    """Wire audit log, gate, executor, router, STT, and push-to-talk."""
+    if not cfg.audit_log:
+        log.warning("GESTRA_AUDIT_LOG=false diabaikan: audit log wajib untuk setiap aksi.")
+    audit = AuditLog()
+    gate = SafetyGate(cfg.confirm_timeout_s)
+    catalog = build_catalog()
+
+    def cursor_control(action: str) -> ActionResult:
+        main_q.put(lambda: _CURSOR_ACTIONS[action]())
+        labels = {"pause": "Kursor dijeda", "resume": "Kursor dilanjutkan"}
+        return ActionResult(ActionStatus.DONE, labels.get(action, "Kalibrasi ulang kursor"))
+
+    ctx = ToolContext(max_files=cfg.max_files_per_action, host_handlers={})
+    ctx.host_handlers["cursor_control"] = cursor_control
+    executor = ToolExecutor(catalog, gate, audit, ctx)
+
+    matcher = OfflineMatcher(extra_apps=installed_apps())
+    gemini = None if cfg.offline_mode else GeminiClient(cfg, audit, tool_declarations(catalog))
+    router = Router(matcher, gemini, cfg.offline_match_threshold, cfg.offline_mode)
+
+    prompt = "Perintah komputer: " + command_vocabulary() + ", ya, batal."
+
+    def load_stt() -> LocalSTT:
+        return LocalSTT(
+            stt_model_path(cfg),
+            whisper_language(cfg),
+            cfg.stt_compute_type,
+            cfg.stt_beam_size,
+            cfg.audio_sample_rate,
+            prompt=prompt,
+        )
+
+    assistant = VoiceAssistant(
+        router=router,
+        executor=executor,
+        gate=gate,
+        recorder=AudioRecorder(cfg.audio_sample_rate, cfg.ptt_max_seconds),
+        stt_loader=load_stt,
+        send_audio=cfg.send_audio,
+        sample_rate=cfg.audio_sample_rate,
+    )
+
+    hint = "SPASI (di HUD)"
+    try:
+        hotkey = GlobalHotkey(cfg.ptt_key, assistant.start_recording, assistant.stop_recording)
+        if hotkey.start():
+            hint = f"tahan {cfg.ptt_key.upper()} / SPASI"
+            _HOTKEYS.append(hotkey)
+        else:
+            log.warning(
+                "Hotkey global %s tidak aktif (izin Input Monitoring belum ada). "
+                "Pakai SPASI di jendela HUD.",
+                cfg.ptt_key,
+            )
+    except ValueError as exc:
+        log.warning("%s", exc)
+    mode = "OFFLINE" if cfg.offline_mode else "hybrid (offline + Gemini)"
+    audio_note = "teks + audio" if cfg.send_audio else "hanya teks"
+    log.info("Asisten suara: mode %s, data ke Gemini: %s", mode, audio_note)
+    return assistant, hint
+
+
+_CURSOR_ACTIONS: dict[str, Callable[[], None]] = {}
+_HOTKEYS: list[GlobalHotkey] = []
 
 
 def _setup_mouse(cfg: Config, control: bool) -> MouseController | None:
     """Check permissions and build the mouse driver; None means view-only (never crashes)."""
     perms = check_permissions(prompt_accessibility=control)
-    for message in perms.messages():
+    for message in perms.messages(include_microphone=True):
         log.warning(message)
     if not control:
         log.info("Mode HANYA PANTAU (--no-control): kursor tidak digerakkan.")
@@ -63,13 +147,29 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
         hand_tracker.close()
         return 3
 
+    main_q: MainThreadQueue = queue.Queue()
+    assistant, ptt_hint = _build_assistant(cfg, main_q)
     controller = Controller(
         cfg,
         CursorMapper.from_config(cfg, screen),
         DoubleBlinkDetector.from_config(cfg),
         GestureRecognizer.from_config(cfg),
         mouse,
+        ConfirmationHooks(
+            pending=assistant.has_pending,
+            respond=lambda ok: assistant.respond(ok, ConfirmSource.GESTURE),
+        ),
     )
+
+    def _now() -> float:
+        return time.perf_counter() * 1000.0
+
+    _CURSOR_ACTIONS.update(
+        pause=lambda: controller.user_paused or controller.toggle_pause(_now()),
+        resume=lambda: controller.user_paused and controller.toggle_pause(_now()),
+        recalibrate=lambda: controller.recalibrate(_now()),
+    )
+    assistant.start(ptt_hint)
     lighting = LowLightMonitor.from_config(cfg)
     telemetry = Telemetry()
     hud = Hud(cfg.hud_width, screen, cfg.low_light_threshold, show_video=show_video)
@@ -100,12 +200,24 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
             telemetry.record("e2e", (time.perf_counter() - frame.timestamp_s) * 1000.0)
             telemetry.tick_frame()
 
+            assistant.poll()
+            while not main_q.empty():
+                main_q.get_nowait()()
+
             with telemetry.stage("hud"):
-                key = hud.render(frame, face, hand, light, status, telemetry.snapshot())
+                key = hud.render(
+                    frame, face, hand, light, status, telemetry.snapshot(), assistant.status()
+                )
 
             hud_now = time.perf_counter() * 1000.0
             if key in _KEY_QUIT:
                 break
+            if key == _KEY_SPACE:
+                assistant.toggle_recording()
+            elif key in (ord("y"), ord("Y")):
+                assistant.respond(True, ConfirmSource.KEYBOARD)
+            elif key in (ord("n"), ord("N")):
+                assistant.respond(False, ConfirmSource.KEYBOARD)
             if key in (ord("p"), ord("P")):
                 controller.toggle_pause(hud_now)
             elif key in (ord("c"), ord("C")):
@@ -117,6 +229,9 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        for hotkey in _HOTKEYS:
+            hotkey.stop()
+        assistant.stop()
         controller.shutdown()
         camera.stop()
         face_tracker.close()

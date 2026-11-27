@@ -88,8 +88,10 @@ class ToolExecutor:
                 source=decision.source.value if decision.source else None,
             )
             if not decision.approved:
-                msg = "Waktu konfirmasi habis: dibatalkan" if decision.reason == "timeout" else (
-                    "Dibatalkan"
+                msg = (
+                    "Waktu konfirmasi habis: dibatalkan"
+                    if decision.reason == "timeout"
+                    else ("Dibatalkan")
                 )
                 return ActionResult(ActionStatus.CANCELLED, msg)
 
