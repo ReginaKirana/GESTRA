@@ -39,8 +39,17 @@ _KEY_SPACE = 32
 MainThreadQueue = queue.Queue[Callable[[], None]]
 
 
-def _build_assistant(cfg: Config, main_q: MainThreadQueue) -> tuple[VoiceAssistant, str]:
-    """Wire audit log, gate, executor, router, STT, and push-to-talk."""
+def _build_assistant(
+    cfg: Config,
+    main_q: MainThreadQueue,
+    cursor_actions: dict[str, Callable[[], None]],
+    hotkeys: list[GlobalHotkey],
+) -> tuple[VoiceAssistant, str]:
+    """Wire audit log, gate, executor, router, STT, and push-to-talk.
+
+    `cursor_actions` is filled by the caller once the controller exists; cursor tools
+    only enqueue work so the controller is always touched on the main thread.
+    """
     if not cfg.audit_log:
         log.warning("GESTRA_AUDIT_LOG=false diabaikan: audit log wajib untuk setiap aksi.")
     audit = AuditLog()
@@ -48,7 +57,7 @@ def _build_assistant(cfg: Config, main_q: MainThreadQueue) -> tuple[VoiceAssista
     catalog = build_catalog()
 
     def cursor_control(action: str) -> ActionResult:
-        main_q.put(lambda: _CURSOR_ACTIONS[action]())
+        main_q.put(lambda: cursor_actions[action]())
         labels = {"pause": "Kursor dijeda", "resume": "Kursor dilanjutkan"}
         return ActionResult(ActionStatus.DONE, labels.get(action, "Kalibrasi ulang kursor"))
 
@@ -87,7 +96,7 @@ def _build_assistant(cfg: Config, main_q: MainThreadQueue) -> tuple[VoiceAssista
         hotkey = GlobalHotkey(cfg.ptt_key, assistant.start_recording, assistant.stop_recording)
         if hotkey.start():
             hint = f"tahan {cfg.ptt_key.upper()} / SPASI"
-            _HOTKEYS.append(hotkey)
+            hotkeys.append(hotkey)
         else:
             log.warning(
                 "Hotkey global %s tidak aktif (izin Input Monitoring belum ada). "
@@ -100,10 +109,6 @@ def _build_assistant(cfg: Config, main_q: MainThreadQueue) -> tuple[VoiceAssista
     audio_note = "teks + audio" if cfg.send_audio else "hanya teks"
     log.info("Asisten suara: mode %s, data ke Gemini: %s", mode, audio_note)
     return assistant, hint
-
-
-_CURSOR_ACTIONS: dict[str, Callable[[], None]] = {}
-_HOTKEYS: list[GlobalHotkey] = []
 
 
 def _setup_mouse(cfg: Config, control: bool) -> MouseController | None:
@@ -148,7 +153,9 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
         return 3
 
     main_q: MainThreadQueue = queue.Queue()
-    assistant, ptt_hint = _build_assistant(cfg, main_q)
+    cursor_actions: dict[str, Callable[[], None]] = {}
+    hotkeys: list[GlobalHotkey] = []
+    assistant, ptt_hint = _build_assistant(cfg, main_q, cursor_actions, hotkeys)
     controller = Controller(
         cfg,
         CursorMapper.from_config(cfg, screen),
@@ -164,10 +171,16 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
     def _now() -> float:
         return time.perf_counter() * 1000.0
 
-    _CURSOR_ACTIONS.update(
-        pause=lambda: controller.user_paused or controller.toggle_pause(_now()),
-        resume=lambda: controller.user_paused and controller.toggle_pause(_now()),
-        recalibrate=lambda: controller.recalibrate(_now()),
+    def _pause() -> None:
+        if not controller.user_paused:
+            controller.toggle_pause(_now())
+
+    def _resume() -> None:
+        if controller.user_paused:
+            controller.toggle_pause(_now())
+
+    cursor_actions.update(
+        pause=_pause, resume=_resume, recalibrate=lambda: controller.recalibrate(_now())
     )
     assistant.start(ptt_hint)
     lighting = LowLightMonitor.from_config(cfg)
@@ -229,7 +242,7 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        for hotkey in _HOTKEYS:
+        for hotkey in hotkeys:
             hotkey.stop()
         assistant.stop()
         controller.shutdown()

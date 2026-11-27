@@ -1,0 +1,139 @@
+"""The offline matcher: >= 30 Indonesian commands, all without network."""
+
+import pytest
+
+from agent.offline_matcher import (
+    COMMANDS,
+    OfflineMatcher,
+    interpret_confirmation,
+    normalize,
+    parse_number,
+)
+
+THRESHOLD = 0.85
+
+# (utterance as STT might produce it, expected tool, expected args subset)
+CASES = [
+    ("Buka Safari.", "open_app", {"name": "Safari"}),
+    ("buka aplikasi spotify", "open_app", {"name": "Spotify"}),
+    ("tutup Chrome", "quit_app", {"name": "Google Chrome"}),
+    ("pindah ke notion", "open_app", {"name": "Notion"}),
+    ("Buka YouTube", "open_url", {"url": "https://www.youtube.com"}),
+    ("cari resep rendang di google", "web_search", {"query": "resep rendang"}),
+    ("buka folder unduhan", "open_folder", {"folder": "Unduhan"}),
+    ("ada file apa di dokumen", "list_files", {"folder": "Dokumen"}),
+    ("urungkan aksi terakhir", "undo_last", {}),
+    ("naikkan volume", "volume_change", {"delta": 10}),
+    ("kecilkan suara", "volume_change", {"delta": -10}),
+    ("bisukan suara", "volume_mute", {"muted": True}),
+    ("nyalakan suara", "volume_mute", {"muted": False}),
+    ("Atur volume ke 50%.", "volume_set", {"level": 50}),
+    ("volume tujuh puluh lima persen", "volume_set", {"level": 75}),
+    ("naikkan kecerahan", "brightness_change", {"direction": "up"}),
+    ("redupkan layar", "brightness_change", {"direction": "down"}),
+    ("ambil tangkapan layar", "screenshot", {}),
+    ("matikan layar", "sleep_display", {}),
+    ("aktifkan mode gelap", "set_dark_mode", {"enabled": True}),
+    ("mode terang", "set_dark_mode", {"enabled": False}),
+    ("putar musik", "media_control", {"action": "play_pause"}),
+    ("jeda musik", "media_control", {"action": "play_pause"}),
+    ("lagu berikutnya", "media_control", {"action": "next"}),
+    ("lagu sebelumnya", "media_control", {"action": "previous"}),
+    ("jeda kursor", "cursor_control", {"action": "pause"}),
+    ("lanjutkan kendali", "cursor_control", {"action": "resume"}),
+    ("kalibrasi ulang", "cursor_control", {"action": "recalibrate"}),
+    ("buka tab baru", "press_shortcut", {"shortcut": "new_tab"}),
+    ("tutup tab", "press_shortcut", {"shortcut": "close_tab"}),
+    ("salin", "press_shortcut", {"shortcut": "copy"}),
+    ("tempel", "press_shortcut", {"shortcut": "paste"}),
+    ("pilih semua", "press_shortcut", {"shortcut": "select_all"}),
+    ("muat ulang halaman", "press_shortcut", {"shortcut": "reload"}),
+    ("kecilkan jendela", "press_shortcut", {"shortcut": "minimize"}),
+    ("layar penuh", "press_shortcut", {"shortcut": "fullscreen"}),
+    ("buka spotlight", "press_shortcut", {"shortcut": "spotlight"}),
+    ("tampilkan semua jendela", "press_shortcut", {"shortcut": "mission_control"}),
+    ("gulir ke bawah", "scroll_page", {"direction": "down"}),
+    ("scroll ke atas", "scroll_page", {"direction": "up"}),
+    ("jam berapa sekarang", "tell_time", {}),
+    ("hari ini tanggal berapa", "tell_date", {}),
+    ("buat email baru", "compose_email", {}),
+    ("mode kerja", "open_app", {"name": "Calendar"}),
+]
+
+
+@pytest.fixture(scope="module")
+def matcher() -> OfflineMatcher:
+    return OfflineMatcher()
+
+
+def test_at_least_30_commands() -> None:
+    assert len(COMMANDS) >= 30
+    assert len({c.id for c in COMMANDS}) == len(COMMANDS)
+
+
+def test_cases_cover_at_least_30_distinct_commands(matcher: OfflineMatcher) -> None:
+    ids = {matcher.match(text).command_id for text, _, _ in CASES}
+    assert len(ids) >= 30
+
+
+@pytest.mark.parametrize(("text", "tool", "args"), CASES)
+def test_offline_command_matches_without_network(
+    block_network: list[str], matcher: OfflineMatcher, text: str, tool: str, args: dict
+) -> None:
+    result = matcher.match(text)
+    assert result is not None
+    assert result.score >= THRESHOLD, (text, result)
+    first_tool, first_args = result.actions[0]
+    assert first_tool == tool
+    for key, value in args.items():
+        assert first_args[key] == value
+    assert block_network == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["bukak safari", "tolong buka safari ya", "gestra, naikkan volume dong", "Buka  Safari!!"],
+)
+def test_tolerates_stt_noise_and_fillers(matcher: OfflineMatcher, text: str) -> None:
+    result = matcher.match(text)
+    assert result is not None and result.score >= THRESHOLD
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "hapus semua file tmp di unduhan",
+        "kirim pesan ke ibu bilang aku telat",
+        "naik kan follow me",  # STT error must not become a web search
+        "pindahkan laporan ke dokumen",
+    ],
+)
+def test_unknown_commands_stay_below_threshold(matcher: OfflineMatcher, text: str) -> None:
+    result = matcher.match(text)
+    assert result is None or result.score < THRESHOLD
+
+
+def test_mode_kerja_macro_is_multi_step(matcher: OfflineMatcher) -> None:
+    assert [t for t, _ in matcher.match("mode kerja").actions] == ["open_app", "open_app"]
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("50", 50), ("lima puluh", 50), ("tujuh puluh lima", 75), ("sepuluh", 10),
+     ("sebelas", 11), ("seratus", 100), ("dua", 2), ("banyak", None)],
+)  # fmt: skip
+def test_parse_number(text: str, value: int | None) -> None:
+    assert parse_number(text) == value
+
+
+def test_normalize() -> None:
+    assert normalize("  Atur Volume ke 50%! ") == "atur volume ke 50 persen"
+
+
+@pytest.mark.parametrize(
+    ("text", "answer"),
+    [("Ya.", True), ("iya, lanjutkan", True), ("oke", True), ("Batal", False),
+     ("tidak", False), ("ya jangan", False), ("buka safari", None), ("", None)],
+)  # fmt: skip
+def test_interpret_confirmation(text: str, answer: bool | None) -> None:
+    assert interpret_confirmation(text) is answer
