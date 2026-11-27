@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from typing import Any
 
 import numpy as np
 
@@ -56,7 +58,8 @@ class GestureType(StrEnum):
     PINCH = "cubit"  # left click
     TWO_FINGER = "dua_jari"  # scroll
     FIST = "kepal"  # drag
-    OPEN_PALM = "telapak"  # toggle "jeda kendali"
+    OPEN_PALM = "telapak"  # toggle "jeda kendali" / "batal" while a confirmation is pending
+    THUMBS_UP = "jempol"  # "ya" for the safety confirmation gate
 
 
 class GesturePhase(StrEnum):
@@ -134,3 +137,89 @@ class LightingStatus:
     luminance: float
     is_low: bool
     reason: str = ""
+
+
+# ---------------------------------------------------------------------------
+# Milestone 2: voice, agent, executor
+# ---------------------------------------------------------------------------
+
+
+class PermissionCategory(StrEnum):
+    """Permission category of an executor tool."""
+
+    APP = "app"
+    FILE = "file"
+    WEB = "web"
+    SYSTEM = "system"
+    MESSAGE = "message"
+
+
+class VoiceState(StrEnum):
+    """Push-to-talk / assistant pipeline state shown on the HUD."""
+
+    IDLE = "SIAP"
+    RECORDING = "MEREKAM"
+    TRANSCRIBING = "MENTRANSKRIPSI"
+    ROUTING = "MEMAHAMI"
+    EXECUTING = "MENJALANKAN"
+    CONFIRMING = "MENUNGGU KONFIRMASI"
+    LOADING = "MEMUAT STT"
+    UNAVAILABLE = "TIDAK TERSEDIA"
+
+
+@dataclass(frozen=True, slots=True)
+class CommandIntent:
+    """A user command as text (from local STT or typed). Contains no audio."""
+
+    text: str
+    source: str = "suara"  # "suara" | "teks"
+    timestamp_s: float = 0.0
+
+
+@dataclass(frozen=True, slots=True)
+class ActionRequest:
+    """One step the agent wants to run.
+
+    Deliberately has NO `risky`/`confirmed` field: whether an action needs the safety
+    gate is decided only by the executor from the tool name and validated arguments.
+    """
+
+    tool: str
+    args: Mapping[str, Any] = field(default_factory=dict)
+    origin: str = "offline"  # "offline" | "gemini" | "user"
+    utterance: str = ""
+
+
+class ActionStatus(StrEnum):
+    """Lifecycle of one plan step."""
+
+    PLANNED = "rencana"
+    RUNNING = "berjalan"
+    AWAITING_CONFIRMATION = "menunggu konfirmasi"
+    DONE = "selesai"
+    CANCELLED = "dibatalkan"
+    FAILED = "gagal"
+    SKIPPED = "dilewati"
+
+
+@dataclass(frozen=True, slots=True)
+class ActionResult:
+    """Outcome of executing one `ActionRequest`."""
+
+    status: ActionStatus
+    message: str
+    undo_available: bool = False
+
+    @property
+    def ok(self) -> bool:
+        """True if the action completed."""
+        return self.status is ActionStatus.DONE
+
+
+class ConfirmSource(StrEnum):
+    """User-controlled channels that may answer the safety gate (never the LLM)."""
+
+    VOICE = "suara"
+    GESTURE = "gestur"
+    KEYBOARD = "keyboard"
+    BUTTON = "tombol"

@@ -87,8 +87,16 @@ class Config:
     language: str
     offline_match_threshold: float
 
-    # Safety gate (Milestone 2)
+    # Local STT (Milestone 2)
+    stt_model: str
+    stt_model_dir: Path
+    stt_compute_type: str
+    stt_beam_size: int
+    ptt_max_seconds: float
+
+    # Safety gate & executor (Milestone 2)
     confirm_timeout_s: float
+    max_files_per_action: int
 
     # Bridge (Milestone 3)
     ws_host: str
@@ -328,6 +336,35 @@ _SPECS: tuple[_Spec, ...] = (
     ),
     _Spec("GESTRA_CONFIRM_TIMEOUT_S", "confirm_timeout_s", _parse_float, "10", _positive, "> 0"),
     _Spec(
+        "GESTRA_STT_MODEL",
+        "stt_model",
+        lambda s: s.strip().lower(),
+        "small",
+        lambda v: v in {"tiny", "base", "small", "medium"},
+        "tiny/base/small/medium",
+    ),
+    _Spec("GESTRA_STT_MODEL_DIR", "stt_model_dir", _parse_path, "models/stt"),
+    _Spec(
+        "GESTRA_STT_COMPUTE_TYPE",
+        "stt_compute_type",
+        lambda s: s.strip().lower(),
+        "int8",
+        lambda v: v in {"int8", "int8_float32", "float32"},
+        "int8/int8_float32/float32",
+    ),
+    _Spec("GESTRA_STT_BEAM_SIZE", "stt_beam_size", _parse_int, "1", _between(1, 10), "1-10"),
+    _Spec(
+        "GESTRA_PTT_MAX_SECONDS", "ptt_max_seconds", _parse_float, "10", _between(1, 60), "1-60"
+    ),
+    _Spec(
+        "GESTRA_MAX_FILES_PER_ACTION",
+        "max_files_per_action",
+        _parse_int,
+        "200",
+        _between(1, 10000),
+        "1-10000",
+    ),
+    _Spec(
         "GESTRA_WS_HOST",
         "ws_host",
         _parse_str,
@@ -378,3 +415,13 @@ def load_config(
     if errors:
         raise ConfigError("Konfigurasi .env tidak valid:\n  - " + "\n  - ".join(errors))
     return Config(**values)
+
+
+def stt_model_path(cfg: Config) -> Path:
+    """Local directory of the faster-whisper model selected by `GESTRA_STT_MODEL`."""
+    return cfg.stt_model_dir / f"faster-whisper-{cfg.stt_model}"
+
+
+def whisper_language(cfg: Config) -> str:
+    """Whisper language code from `GESTRA_LANGUAGE` (e.g. 'id-ID' -> 'id')."""
+    return cfg.language.split("-")[0].lower()

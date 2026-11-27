@@ -1,0 +1,131 @@
+"""Tool executor: validate -> assess risk -> (safety gate) -> run -> audit (+ undo).
+
+The gate decision is taken here, from the catalogue. Nothing inside an `ActionRequest`
+(which may come from an LLM) can mark an action as safe or pre-confirmed.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from core.events import ActionRequest, ActionResult, ActionStatus, PermissionCategory
+from executor.audit import AuditLog
+from executor.registry import Prepared, ToolContext, ToolError, ToolSpec, validate_args
+from executor.safety_gate import SafetyGate
+
+log = logging.getLogger(__name__)
+
+StepCallback = Callable[[int, ActionStatus, str], None]
+
+
+@dataclass(frozen=True, slots=True)
+class Assessment:
+    """Executor-side risk decision for one request."""
+
+    spec: ToolSpec
+    args: dict
+    category: PermissionCategory
+    risky: bool
+
+
+class ToolExecutor:
+    """Runs `ActionRequest`s safely."""
+
+    def __init__(
+        self,
+        catalog: dict[str, ToolSpec],
+        gate: SafetyGate,
+        audit: AuditLog,
+        ctx: ToolContext | None = None,
+    ) -> None:
+        self.catalog = catalog
+        self.gate = gate
+        self.audit = audit
+        self.ctx = ctx or ToolContext()
+
+    def assess(self, request: ActionRequest) -> Assessment:
+        """Validate the request and decide risk; raises `ToolError` for unknown/invalid."""
+        spec = self.catalog.get(request.tool)
+        if spec is None:
+            raise ToolError(f"Tool tidak dikenal: {request.tool}")
+        args = validate_args(spec, request.args)
+        return Assessment(spec, args, spec.category, spec.is_risky(args))
+
+    def execute(
+        self, request: ActionRequest, on_status: Callable[[ActionStatus, str], None] | None = None
+    ) -> ActionResult:
+        """Execute one request (blocking at the gate if risky)."""
+
+        def report(status: ActionStatus, msg: str) -> None:
+            if on_status is not None:
+                on_status(status, msg)
+
+        base = {"tool": request.tool, "origin": request.origin, "utterance": request.utterance}
+        try:
+            a = self.assess(request)
+            prepared: Prepared = a.spec.prepare(a.args, self.ctx)
+        except ToolError as exc:
+            self.audit.record("ditolak", **base, args=dict(request.args), reason=str(exc))
+            return ActionResult(ActionStatus.FAILED, str(exc))
+
+        fields = {**base, "args": a.args, "category": a.category.value, "risky": a.risky}
+        self.audit.record("diminta", **fields, summary=prepared.summary)
+
+        if prepared.noop is not None:
+            self.audit.record("tidak_ada_aksi", **fields, message=prepared.noop.message)
+            return prepared.noop
+
+        if a.risky:
+            report(ActionStatus.AWAITING_CONFIRMATION, prepared.summary)
+            self.audit.record("konfirmasi_diminta", **fields, details=list(prepared.details))
+            decision = self.gate.confirm(request.tool, prepared.summary, prepared.details)
+            self.audit.record(
+                "dikonfirmasi" if decision.approved else "dibatalkan",
+                **fields,
+                reason=decision.reason,
+                source=decision.source.value if decision.source else None,
+            )
+            if not decision.approved:
+                msg = "Waktu konfirmasi habis: dibatalkan" if decision.reason == "timeout" else (
+                    "Dibatalkan"
+                )
+                return ActionResult(ActionStatus.CANCELLED, msg)
+
+        report(ActionStatus.RUNNING, prepared.summary)
+        try:
+            result = prepared.run()
+        except Exception as exc:  # noqa: BLE001 - tool failures must not crash the agent
+            log.exception("Tool %s gagal", request.tool)
+            result = ActionResult(ActionStatus.FAILED, f"Gagal: {exc}")
+        self.audit.record(
+            "dijalankan" if result.ok else "gagal",
+            **fields,
+            message=result.message,
+            undo_available=result.undo_available,
+        )
+        return result
+
+    def execute_plan(
+        self, steps: Sequence[ActionRequest], on_step: StepCallback | None = None
+    ) -> list[ActionResult]:
+        """Run steps in order; stop at the first cancelled/failed step (rest = skipped)."""
+        results: list[ActionResult] = []
+        for i, step in enumerate(steps):
+
+            def status_cb(status: ActionStatus, msg: str, i: int = i) -> None:
+                if on_step is not None:
+                    on_step(i, status, msg)
+
+            result = self.execute(step, status_cb)
+            status_cb(result.status, result.message)
+            results.append(result)
+            if not result.ok:
+                for j in range(i + 1, len(steps)):
+                    skipped = ActionResult(ActionStatus.SKIPPED, "Dilewati")
+                    results.append(skipped)
+                    if on_step is not None:
+                        on_step(j, ActionStatus.SKIPPED, "Dilewati")
+                break
+        return results

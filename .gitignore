@@ -27,6 +27,7 @@ build/
 models/*.task
 models/*.tflite
 models/*.bin
+models/stt/
 
 # Log, rekaman, data lokal
 logs/
