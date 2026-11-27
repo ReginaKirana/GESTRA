@@ -7,6 +7,7 @@ Owns the control mode (active / paused / low-light / emergency / view-only) and 
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from core.config import Config
@@ -33,6 +34,14 @@ _NOTIFY_MS = 3000.0
 # Scroll joystick: hand displacement (normalized frame height) from where the gesture started.
 _SCROLL_DEADZONE = 0.02
 _SCROLL_FULL_SPEED_AT = 0.15
+
+
+@dataclass(frozen=True, slots=True)
+class ConfirmationHooks:
+    """Lets gestures answer the safety gate: thumbs up = yes, open palm = cancel."""
+
+    pending: Callable[[], bool]
+    respond: Callable[[bool], object]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,8 +72,10 @@ class Controller:
         blink: DoubleBlinkDetector,
         gestures: GestureRecognizer,
         mouse: MouseController | None,
+        confirmation: ConfirmationHooks | None = None,
     ) -> None:
         self.cfg = cfg
+        self.confirmation = confirmation
         self.mapper = mapper
         self.blink = blink
         self.gestures = gestures
@@ -219,6 +230,19 @@ class Controller:
 
     def _handle_gesture(self, event: GestureEvent, dt_s: float, now_ms: float) -> None:
         gesture, phase = event.gesture, event.phase
+
+        hooks = self.confirmation
+        if hooks is not None and phase is GesturePhase.START and hooks.pending():
+            if gesture is GestureType.THUMBS_UP:
+                hooks.respond(True)
+                self.last_action = "konfirmasi: ya (jempol)"
+                return
+            if gesture is GestureType.OPEN_PALM:
+                hooks.respond(False)
+                self.last_action = "konfirmasi: batal (telapak)"
+                return
+        if gesture is GestureType.THUMBS_UP:
+            return  # only meaningful while a confirmation is pending
 
         if gesture is GestureType.OPEN_PALM:
             if phase is GesturePhase.START and not self.low_light:
