@@ -197,3 +197,69 @@ def test_config_telemetry_mode(value: str, expected: str) -> None:
 
 def test_config_default_is_compact() -> None:
     assert make_config().hud_telemetry == "ringkas"
+
+
+# ------------------------------------------------------------- rate cap / buffers
+def test_hud_redraws_at_most_max_fps(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cv2
+
+    shown: list[int] = []
+    monkeypatch.setattr(cv2, "namedWindow", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "setMouseCallback", lambda *a, **k: None)
+    monkeypatch.setattr(cv2, "imshow", lambda name, img: shown.append(1))
+    hud = Hud(W, SCREEN, 60.0, max_fps=15)
+    drawn = 0
+    for i in range(30):  # one second of 30 fps camera frames
+        now = i / 30
+        if hud.due(now):
+            hud.draw(now, FRAME, FACE, HAND, LIGHT, _controller(), SNAP, AssistantStatus())
+            drawn += 1
+    assert drawn == 15 and len(shown) == 15
+
+
+def test_poll_key_runs_without_drawing(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cv2
+
+    polls: list[int] = []
+    monkeypatch.setattr(cv2, "waitKey", lambda ms: polls.append(ms) or -1)
+    hud = _hud()
+    assert hud.poll_key() == -1 and polls == []  # no window yet: nothing to poll
+    hud._window = True
+    for _ in range(3):
+        hud.poll_key()
+    assert polls == [1, 1, 1]
+
+
+def test_buffers_are_reused_between_frames() -> None:
+    hud = Hud(W, SCREEN, 60.0, show_video=True)
+    a, _ = hud.compose(FRAME, FACE, HAND, LIGHT, _controller(), SNAP, AssistantStatus())
+    video, strip, panel = hud._video, hud._strip, hud._panel
+    b, _ = hud.compose(FRAME, FACE, HAND, LIGHT, _controller(), SNAP, AssistantStatus())
+    assert b is a and hud._video is video and hud._strip is strip and hud._panel is panel
+    hud.toggle_telemetry()  # new strip height -> new image size, then reused again
+    c, _ = hud.compose(FRAME, FACE, HAND, LIGHT, _controller(), SNAP, AssistantStatus())
+    assert c.shape[0] > a.shape[0]
+
+
+def test_video_is_dimmed_and_mirrors_the_frame_colours() -> None:
+    import numpy as np
+
+    rgb = np.zeros((VH * 2, W * 2, 3), np.uint8)
+    rgb[..., 0] = 200  # pure red in RGB
+    hud = Hud(W, SCREEN, 60.0, show_video=True)
+    img, _ = hud.compose(
+        CameraFrame(rgb, 0.0, 0, 50.0),
+        FaceObservation(False, 0.0),
+        HAND,
+        LIGHT,
+        _controller(cursor=None),
+        SNAP,
+        None,
+    )
+    assert tuple(img[10, 10]) == (0, 0, 110)  # BGR, 200 * 0.55
+
+
+def test_config_hud_max_fps() -> None:
+    assert make_config().hud_max_fps == 15
+    with pytest.raises(Exception, match="GESTRA_HUD_MAX_FPS"):
+        make_config(GESTRA_HUD_MAX_FPS="0")

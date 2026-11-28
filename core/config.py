@@ -94,7 +94,8 @@ class Config:
     dwell_overlay_offset_x_px: float
     dwell_overlay_offset_y_px: float
     dwell_overlay_flash_ms: float
-    hud_telemetry: str  # "ringkas" | "lengkap" (T toggles at runtime)
+    hud_telemetry: str
+    hud_max_fps: float  # "ringkas" | "lengkap" (T toggles at runtime)
 
     # Voice (Milestone 2)
     ptt_key: str
@@ -411,6 +412,7 @@ _SPECS: tuple[_Spec, ...] = (
         _between(50, 2000),
         "50-2000",
     ),
+    _Spec("GESTRA_HUD_MAX_FPS", "hud_max_fps", _parse_float, "15", _between(1, 60), "1-60"),
     _Spec(
         "GESTRA_HUD_TELEMETRY",
         "hud_telemetry",

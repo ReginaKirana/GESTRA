@@ -105,69 +105,25 @@ def ring_frame(
 
 
 # ----------------------------------------------------------------- Cocoa backend
-_VIEW_CLASS: Any = None
-
-
-def _view_class() -> Any:
-    """NSView subclass drawing the ring (defined once; needs AppKit)."""
-    global _VIEW_CLASS
-    if _VIEW_CLASS is not None:
-        return _VIEW_CLASS
-    import AppKit  # noqa: PLC0415 - optional dependency, macOS only
-    import objc  # noqa: PLC0415
-
-    class GestraDwellRingView(AppKit.NSView):  # type: ignore[misc]
-        def initWithFrame_(self, frame: Any) -> Any:
-            self = objc.super(GestraDwellRingView, self).initWithFrame_(frame)
-            if self is None:
-                return None
-            self.ring_progress = 0.0
-            self.ring_rgba = RGBA[RingColor.AMBER]
-            return self
-
-        def isOpaque(self) -> bool:
-            return False
-
-        def drawRect_(self, rect: Any) -> None:
-            AppKit.NSColor.clearColor().set()
-            AppKit.NSRectFillUsingOperation(rect, AppKit.NSCompositingOperationCopy)
-            bounds = self.bounds()
-            line = max(3.0, bounds.size.width / 9.0)
-            radius = bounds.size.width / 2.0 - line / 2.0 - 1.0
-            center = AppKit.NSMakePoint(bounds.size.width / 2.0, bounds.size.height / 2.0)
-
-            track = AppKit.NSBezierPath.bezierPath()
-            track.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_(
-                center, radius, 0.0, 360.0
-            )
-            track.setLineWidth_(line)
-            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(*TRACK_RGBA).set()
-            track.stroke()
-
-            progress = max(0.0, min(1.0, float(self.ring_progress)))
-            if progress <= 0.0:
-                return
-            arc = AppKit.NSBezierPath.bezierPath()
-            # clockwise from 12 o'clock (Cocoa angles are counter-clockwise from 3 o'clock)
-            arc.appendBezierPathWithArcWithCenter_radius_startAngle_endAngle_clockwise_(
-                center, radius, 90.0, 90.0 - 360.0 * progress, True
-            )
-            arc.setLineWidth_(line)
-            arc.setLineCapStyle_(AppKit.NSLineCapStyleRound)
-            AppKit.NSColor.colorWithCalibratedRed_green_blue_alpha_(*self.ring_rgba).set()
-            arc.stroke()
-
-    _VIEW_CLASS = GestraDwellRingView
-    return _VIEW_CLASS
+MOVE_THRESHOLD_PX = 1.0  # move the window only when the ring moved more than this
+PROGRESS_STEP = 0.01  # re-stroke the arc only when progress changed by >= 1%
 
 
 class _CocoaRing:
-    """The actual click-through overlay window (main thread only)."""
+    """Click-through overlay window drawn by Core Animation layers (main thread only).
+
+    Nothing is drawn synchronously: the arc is a `CAShapeLayer` whose `strokeEnd` is
+    the progress, and Core Animation composites it outside the main loop.
+    """
 
     def __init__(self, size: float) -> None:
-        import AppKit  # noqa: PLC0415
+        import math  # noqa: PLC0415
+
+        import AppKit  # noqa: PLC0415 - optional dependency, macOS only
+        import Quartz  # noqa: PLC0415
 
         self._appkit = AppKit
+        self._quartz = Quartz
         AppKit.NSApplication.sharedApplication()  # same NSApp the OpenCV HUD uses
         rect = AppKit.NSMakeRect(0, 0, size, size)
         window = AppKit.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
@@ -186,11 +142,33 @@ class _CocoaRing:
         )
         window.setHidesOnDeactivate_(False)
         window.setReleasedWhenClosed_(False)
-        view = _view_class().alloc().initWithFrame_(rect)
+
+        view = AppKit.NSView.alloc().initWithFrame_(rect)
+        view.setWantsLayer_(True)
+        line = max(3.0, size / 9.0)
+        radius = size / 2.0 - line / 2.0 - 1.0
+        path = Quartz.CGPathCreateMutable()
+        # clockwise from 12 o'clock (layer y axis points up on macOS)
+        Quartz.CGPathAddArc(
+            path, None, size / 2.0, size / 2.0, radius, math.pi / 2, math.pi / 2 - 2 * math.pi, True
+        )
+        self._track = self._shape(path, line, TRACK_RGBA, 1.0)
+        self._arc = self._shape(path, line, RGBA[RingColor.AMBER], 0.0)
+        self._arc.setLineCap_(Quartz.kCALineCapRound)
+        view.layer().addSublayer_(self._track)
+        view.layer().addSublayer_(self._arc)
         window.setContentView_(view)
         self._window = window
-        self._view = view
-        self._shown = False
+
+    def _shape(self, path: Any, line: float, rgba: Any, end: float) -> Any:
+        q = self._quartz
+        layer = q.CAShapeLayer.layer()
+        layer.setPath_(path)
+        layer.setFillColor_(None)
+        layer.setLineWidth_(line)
+        layer.setStrokeColor_(q.CGColorCreateGenericRGB(*rgba))
+        layer.setStrokeEnd_(end)
+        return layer
 
     @staticmethod
     def primary_height() -> float:
@@ -199,20 +177,22 @@ class _CocoaRing:
         screens = AppKit.NSScreen.screens()
         return float(screens[0].frame().size.height) if screens else 0.0
 
-    def show(self, frame: tuple[float, float, float, float], rgba: Any, progress: float) -> None:
-        self._window.setFrame_display_(self._appkit.NSMakeRect(*frame), False)
-        self._view.ring_rgba = rgba
-        self._view.ring_progress = progress
-        self._view.setNeedsDisplay_(True)
-        self._view.displayIfNeeded()
-        if not self._shown:
-            self._window.orderFrontRegardless()  # shown without taking focus
-            self._shown = True
+    def move(self, x: float, y: float) -> None:
+        self._window.setFrameOrigin_(self._appkit.NSMakePoint(x, y))
+
+    def set_ring(self, rgba: Any, progress: float) -> None:
+        q = self._quartz
+        q.CATransaction.begin()
+        q.CATransaction.setDisableActions_(True)  # no implicit 0.25 s animation
+        self._arc.setStrokeColor_(q.CGColorCreateGenericRGB(*rgba))
+        self._arc.setStrokeEnd_(max(0.0, min(1.0, progress)))
+        q.CATransaction.commit()
+
+    def show(self) -> None:
+        self._window.orderFrontRegardless()  # shown without taking focus
 
     def hide(self) -> None:
-        if self._shown:
-            self._window.orderOut_(None)
-            self._shown = False
+        self._window.orderOut_(None)
 
     def close(self) -> None:
         self.hide()
@@ -220,7 +200,11 @@ class _CocoaRing:
 
 
 class CursorOverlay:
-    """Updates the cursor ring from the main loop; a no-op when disabled or unavailable."""
+    """Updates the cursor ring from the main loop; a no-op when disabled or unavailable.
+
+    Sends the window only what changed: a move when the ring moved > 1 px, a new arc
+    when progress changed >= 1 % (or the colour changed), and nothing while hidden.
+    """
 
     def __init__(
         self,
@@ -236,7 +220,10 @@ class CursorOverlay:
         self._backend = backend
         self._primary_height = 0.0
         self.enabled = enabled
-        self._last: RingView = HIDDEN
+        self._shown = False
+        self._origin: tuple[float, float] | None = None
+        self._color: RingColor | None = None
+        self._progress = -1.0
         if enabled and backend is None:
             try:
                 self._backend = _CocoaRing(size_px)
@@ -260,24 +247,43 @@ class CursorOverlay:
     def update(self, now_ms: float, status: ControllerStatus, gate_pending: bool) -> RingView:
         """Call once per frame on the main thread. Never raises."""
         view = self.model.update(now_ms, status, gate_pending)
-        if not self.enabled or self._backend is None:
+        backend = self._backend
+        if not self.enabled or backend is None:
             return view
         try:
             if view.visible and view.cursor is not None:
-                frame = ring_frame(view.cursor, self.size, self.offset, self._primary_height)
-                self._backend.show(frame, RGBA[view.color], view.progress)
-            elif self._last.visible:
-                self._backend.hide()
+                self._apply(backend, view)
+            elif self._shown:
+                backend.hide()
+                self._shown = False
         except Exception as exc:  # noqa: BLE001 - display only: never break the loop
             log.warning("Overlay dwell di kursor dimatikan karena galat: %s", exc)
             self.close()
             self.enabled = False
-        self._last = view
         return view
+
+    def _apply(self, backend: Any, view: RingView) -> None:
+        assert view.cursor is not None
+        x, y, _, _ = ring_frame(view.cursor, self.size, self.offset, self._primary_height)
+        old = self._origin
+        if old is None or max(abs(x - old[0]), abs(y - old[1])) > MOVE_THRESHOLD_PX:
+            backend.move(x, y)
+            self._origin = (x, y)
+        if (
+            view.color is not self._color
+            or abs(view.progress - self._progress) >= PROGRESS_STEP
+            or (view.progress >= 1.0 > self._progress)
+        ):
+            backend.set_ring(RGBA[view.color], view.progress)
+            self._color, self._progress = view.color, view.progress
+        if not self._shown:
+            backend.show()
+            self._shown = True
 
     def close(self) -> None:
         """Remove the overlay window."""
         backend, self._backend = self._backend, None
+        self._shown = False
         if backend is not None:
             with contextlib.suppress(Exception):  # display only: never fail on shutdown
                 backend.close()

@@ -178,9 +178,18 @@ def _draw_button(
     cv2.putText(img, label, org, _FONT, scale, NAVY if filled else color, 2, cv2.LINE_AA)
 
 
-def draw_assistant_panel(h: int, a: AssistantStatus) -> tuple[np.ndarray, list[Button]]:
+def _buffer(out: np.ndarray | None, shape: tuple[int, int, int]) -> np.ndarray:
+    """Reuse `out` when it has the right shape, otherwise allocate once."""
+    if out is not None and out.shape == shape:
+        return out
+    return np.empty(shape, dtype=np.uint8)
+
+
+def draw_assistant_panel(
+    h: int, a: AssistantStatus, out: np.ndarray | None = None
+) -> tuple[np.ndarray, list[Button]]:
     """Right-hand voice/agent panel; returns the image and its buttons (panel coords)."""
-    panel = np.empty((h, PANEL_WIDTH, 3), dtype=np.uint8)
+    panel = _buffer(out, (h, PANEL_WIDTH, 3))
     panel[:] = (24, 14, 10)
     cv2.line(panel, (0, 0), (0, h), GREY, 1)
     color = _VOICE_COLOR.get(a.state, WHITE)
@@ -346,7 +355,11 @@ def telemetry_lines(
             f"  ktrl {_fmt_stage(snap, 'control')}",
             GREY,
         ),
-        (f" tunggu kamera {_fmt_stage(snap, 'wait')}  hud {_fmt_stage(snap, 'hud')}", GREY),
+        (
+            f" tunggu kamera {_fmt_stage(snap, 'wait')}  hud {_fmt_stage(snap, 'hud')}"
+            f"  event {_fmt_stage(snap, 'event')}  overlay {_fmt_stage(snap, 'overlay')}",
+            GREY,
+        ),
         (
             f"Cahaya {lighting.luminance:5.1f} (ambang {low_light_threshold:.0f}) "
             + ("OK" if light_ok else f"RENDAH: {lighting.reason}"),
@@ -399,10 +412,11 @@ def draw_telemetry_strip(
     status: ControllerStatus,
     face: FaceObservation,
     lines: list[Line],
+    out: np.ndarray | None = None,
 ) -> np.ndarray:
     """The strip under the video: mode banner, telemetry rows, status row, key hints."""
     h = strip_height(len(lines))
-    strip = np.empty((h, width, 3), dtype=np.uint8)
+    strip = _buffer(out, (h, width, 3))
     strip[:] = (24, 14, 10)
     cv2.line(strip, (0, 0), (width, 0), GREY, 1)
     cv2.rectangle(strip, (0, 1), (width, _BANNER_H), (0, 0, 0), -1)
@@ -444,9 +458,20 @@ class Hud:
         low_light_threshold: float,
         show_video: bool = False,
         telemetry_mode: str = "ringkas",
+        max_fps: float = 15.0,
     ) -> None:
         if telemetry_mode not in TELEMETRY_MODES:
             raise ValueError(f"telemetry_mode harus salah satu {TELEMETRY_MODES}")
+        if max_fps <= 0:
+            raise ValueError("max_fps harus > 0")
+        self.min_interval_s = 1.0 / max_fps
+        self._next_draw_s = 0.0
+        # Reused pixel buffers (allocated once per size, not every frame).
+        self._small: np.ndarray | None = None
+        self._video: np.ndarray | None = None
+        self._strip: np.ndarray | None = None
+        self._panel: np.ndarray | None = None
+        self._image: np.ndarray | None = None
         self.width = width
         self.telemetry_mode = telemetry_mode
         self.screen_size = screen_size
@@ -460,13 +485,18 @@ class Hud:
         return self.clicks.pop()
 
     def _canvas(self, frame: CameraFrame) -> np.ndarray:
+        """Video area, downscaled once and written into a reused buffer."""
         h = int(round(self.width * frame.height / frame.width))
+        shape = (h, self.width, 3)
+        video = self._video = _buffer(self._video, shape)
         if self.show_video:
-            small = cv2.resize(frame.image_rgb, (self.width, h), interpolation=cv2.INTER_AREA)
-            return (cv2.cvtColor(small, cv2.COLOR_RGB2BGR) * 0.55).astype(np.uint8)
-        canvas = np.empty((h, self.width, 3), dtype=np.uint8)
-        canvas[:] = NAVY
-        return canvas
+            small = self._small = _buffer(self._small, shape)
+            cv2.resize(frame.image_rgb, (self.width, h), dst=small, interpolation=cv2.INTER_AREA)
+            cv2.cvtColor(small, cv2.COLOR_RGB2BGR, dst=small)
+            cv2.convertScaleAbs(small, dst=video, alpha=0.55)  # dimmed, uint8, no temporaries
+        else:
+            video[:] = NAVY
+        return video
 
     @staticmethod
     def _draw_face(img: np.ndarray, face: FaceObservation) -> None:
@@ -538,14 +568,58 @@ class Hud:
         lines = telemetry_lines(
             self.telemetry_mode, status, snap, face, hand, lighting, self.low_light_threshold
         )
-        strip = draw_telemetry_strip(video.shape[1], self.telemetry_mode, status, face, lines)
-        img = np.vstack([video, strip])
-
+        strip = self._strip = draw_telemetry_strip(
+            video.shape[1], self.telemetry_mode, status, face, lines, self._strip
+        )
+        vh, w = video.shape[:2]
+        h = vh + strip.shape[0]
+        panel = None
         if assistant is not None:
-            panel, panel_buttons = draw_assistant_panel(img.shape[0], assistant)
-            buttons += [b.shifted(img.shape[1]) for b in panel_buttons]
-            img = np.hstack([img, panel])
+            panel, panel_buttons = draw_assistant_panel(h, assistant, self._panel)
+            self._panel = panel
+            buttons += [b.shifted(w) for b in panel_buttons]
+        img = self._image = _buffer(
+            self._image, (h, w + (PANEL_WIDTH if panel is not None else 0), 3)
+        )
+        img[:vh, :w] = video
+        img[vh:, :w] = strip
+        if panel is not None:
+            img[:, w:] = panel
         return img, buttons
+
+    def due(self, now_s: float) -> bool:
+        """True when a new HUD image should be drawn (at most `max_fps` per second)."""
+        return now_s >= self._next_draw_s
+
+    def draw(
+        self,
+        now_s: float,
+        frame: CameraFrame,
+        face: FaceObservation,
+        hand: HandObservation,
+        lighting: LightingStatus,
+        status: ControllerStatus,
+        snap: TelemetrySnapshot,
+        assistant: AssistantStatus | None = None,
+    ) -> None:
+        """Compose and show one HUD image (no key polling)."""
+        self._next_draw_s = max(self._next_draw_s + self.min_interval_s, now_s)
+        img, buttons = self.compose(frame, face, hand, lighting, status, snap, assistant)
+        self.clicks.set(buttons)
+        self._ensure_window()
+        cv2.imshow(WINDOW, img)
+
+    def poll_key(self) -> int:
+        """Process window events (keys, HUD clicks); call every frame. Returns key or -1."""
+        if not self._window:
+            return -1
+        return cv2.waitKey(1) & 0xFF
+
+    def _ensure_window(self) -> None:
+        if not self._window:
+            cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
+            cv2.setMouseCallback(WINDOW, self.clicks.on_mouse)
+            self._window = True
 
     def render(
         self,
@@ -560,10 +634,7 @@ class Hud:
         """Draw one HUD frame; returns the key code pressed (or -1)."""
         img, buttons = self.compose(frame, face, hand, lighting, status, snap, assistant)
         self.clicks.set(buttons)
-        if not self._window:
-            cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
-            cv2.setMouseCallback(WINDOW, self.clicks.on_mouse)
-            self._window = True
+        self._ensure_window()
         cv2.imshow(WINDOW, img)
         return cv2.waitKey(1) & 0xFF
 

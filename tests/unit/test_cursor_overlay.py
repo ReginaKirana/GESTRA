@@ -138,10 +138,16 @@ class FakeBackend:
     def primary_height(self) -> float:
         return 900.0
 
-    def show(self, frame: Any, rgba: Any, progress: float) -> None:
+    def move(self, x: float, y: float) -> None:
         if self.fail:
             raise RuntimeError("AppKit rusak")
-        self.calls.append(("show", frame, rgba, progress))
+        self.calls.append(("move", x, y))
+
+    def set_ring(self, rgba: Any, progress: float) -> None:
+        self.calls.append(("ring", rgba, progress))
+
+    def show(self) -> None:
+        self.calls.append(("show",))
 
     def hide(self) -> None:
         self.calls.append(("hide",))
@@ -149,22 +155,64 @@ class FakeBackend:
     def close(self) -> None:
         self.calls.append(("close",))
 
+    def count(self, name: str) -> int:
+        return sum(1 for c in self.calls if c[0] == name)
+
+
+def _overlay(backend: FakeBackend) -> CursorOverlay:
+    return CursorOverlay(True, 48, (30, 30), 300, backend=backend)
+
 
 def test_overlay_drives_backend_show_and_hide() -> None:
     backend = FakeBackend()
-    overlay = CursorOverlay(True, 48, (30, 30), 300, backend=backend)
+    overlay = _overlay(backend)
     overlay.update(0, st(dwell_progress=0.5), False)
     overlay.update(33, st(), False)
-    overlay.update(66, st(), False)  # already hidden: no repeated hide
+    overlay.update(66, st(), False)  # already hidden: nothing sent at all
+    overlay.update(99, st(), False)
     assert backend.calls == [
-        ("show", (706.0, 506.0, 48, 48), RGBA[RingColor.AMBER], 0.5),
+        ("move", 706.0, 506.0),
+        ("ring", RGBA[RingColor.AMBER], 0.5),
+        ("show",),
         ("hide",),
     ]
 
 
+def test_window_moves_only_when_ring_moved_more_than_1px() -> None:
+    backend = FakeBackend()
+    overlay = _overlay(backend)
+    overlay.update(0, st(dwell_progress=0.5), False)
+    for i, dx in enumerate((0.4, 0.9, -0.8, 1.0)):  # jitter within 1 px of the first spot
+        overlay.update(33 * (i + 1), st(dwell_progress=0.5, cursor=(700 + dx, 400.0)), False)
+    assert backend.count("move") == 1
+    overlay.update(200, st(dwell_progress=0.5, cursor=(702.0, 400.0)), False)
+    assert backend.count("move") == 2
+
+
+def test_arc_updates_only_on_1_percent_or_colour_change() -> None:
+    backend = FakeBackend()
+    overlay = _overlay(backend)
+    for i, p in enumerate((0.500, 0.503, 0.508, 0.509)):
+        overlay.update(33 * i, st(dwell_progress=p), False)
+    assert backend.count("ring") == 1  # all within 1 % of 0.500
+    overlay.update(200, st(dwell_progress=0.511), False)
+    assert backend.count("ring") == 2
+    overlay.update(233, st(dwell_progress=0.0), gate_pending=True)  # grey, latched
+    assert backend.calls[-1] == ("ring", RGBA[RingColor.GREY], 1.0)
+    assert backend.count("show") == 1  # stayed visible: no re-show
+
+
+def test_click_flash_is_sent_even_from_high_progress() -> None:
+    backend = FakeBackend()
+    overlay = _overlay(backend)
+    overlay.update(0, st(dwell_progress=0.995), False)
+    overlay.update(33, st(dwell_clicks=1), False)
+    assert backend.calls[-1] == ("ring", RGBA[RingColor.GREEN], 1.0)
+
+
 def test_backend_error_disables_overlay_without_raising() -> None:
     backend = FakeBackend(fail=True)
-    overlay = CursorOverlay(True, 48, (30, 30), 300, backend=backend)
+    overlay = _overlay(backend)
     overlay.update(0, st(dwell_progress=0.5), False)  # must not raise
     assert not overlay.enabled and ("close",) in backend.calls
     overlay.update(33, st(dwell_progress=0.6), False)  # still safe

@@ -246,6 +246,7 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
         cfg.low_light_threshold,
         show_video=show_video,
         telemetry_mode=cfg.hud_telemetry,
+        max_fps=cfg.hud_max_fps,
     )
     log.info("GESTRA berjalan. Lihat ke tengah layar untuk kalibrasi. Q/ESC untuk keluar.")
 
@@ -282,8 +283,14 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
             if overlay is not None:
                 with telemetry.stage("overlay"):
                     overlay.update(now_ms, status, voice.pending is not None)
-            with telemetry.stage("hud"):
-                key = hud.render(frame, face, hand, light, status, telemetry.snapshot(), voice)
+            # Cursor control already ran above for this frame; the HUD is only redrawn
+            # at GESTRA_HUD_MAX_FPS, but window events are processed every frame.
+            hud_t = time.monotonic()
+            if hud.due(hud_t):
+                with telemetry.stage("hud"):
+                    hud.draw(hud_t, frame, face, hand, light, status, telemetry.snapshot(), voice)
+            with telemetry.stage("event"):
+                key = hud.poll_key()
 
             for button in hud.pop_clicks():
                 handle_hud_click(assistant, button)
