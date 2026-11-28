@@ -49,6 +49,34 @@ def handle_hud_click(assistant: VoiceAssistant, button: str) -> None:
         log.warning("Tombol HUD tidak dikenal: %s", button)
 
 
+def build_agent(
+    cfg: Config,
+    audit: AuditLog,
+    gate: SafetyGate,
+    host_handlers: dict[str, Callable[..., ActionResult]] | None = None,
+    ctx: ToolContext | None = None,
+    apps: dict[str, str] | None = None,
+) -> tuple[Router, ToolExecutor]:
+    """Wire executor (catalogue + gate + audit) and router (offline matcher + Gemini).
+
+    In offline mode no `GeminiClient` is created at all. In hybrid mode the client is
+    created, but the google-genai connection is only opened on the first Gemini request.
+    """
+    catalog = build_catalog()
+    if ctx is None:
+        ctx = ToolContext(
+            max_files=cfg.max_files_per_action,
+            dnd_shortcuts=(cfg.dnd_on_shortcut, cfg.dnd_off_shortcut),
+        )
+    ctx.host_handlers.update(host_handlers or {})
+    executor = ToolExecutor(catalog, gate, audit, ctx)
+
+    matcher = OfflineMatcher(extra_apps=installed_apps() if apps is None else apps)
+    gemini = None if cfg.offline_mode else GeminiClient(cfg, audit, tool_declarations(catalog))
+    router = Router(matcher, gemini, cfg.offline_match_threshold, cfg.offline_mode)
+    return router, executor
+
+
 def _build_assistant(
     cfg: Config,
     main_q: MainThreadQueue,
@@ -64,24 +92,13 @@ def _build_assistant(
         log.warning("GESTRA_AUDIT_LOG=false diabaikan: audit log wajib untuk setiap aksi.")
     audit = AuditLog()
     gate = SafetyGate(cfg.confirm_timeout_s)
-    catalog = build_catalog()
 
     def cursor_control(action: str) -> ActionResult:
         main_q.put(lambda: cursor_actions[action]())
         labels = {"pause": "Kursor dijeda", "resume": "Kursor dilanjutkan"}
         return ActionResult(ActionStatus.DONE, labels.get(action, "Kalibrasi ulang kursor"))
 
-    ctx = ToolContext(
-        max_files=cfg.max_files_per_action,
-        host_handlers={},
-        dnd_shortcuts=(cfg.dnd_on_shortcut, cfg.dnd_off_shortcut),
-    )
-    ctx.host_handlers["cursor_control"] = cursor_control
-    executor = ToolExecutor(catalog, gate, audit, ctx)
-
-    matcher = OfflineMatcher(extra_apps=installed_apps())
-    gemini = None if cfg.offline_mode else GeminiClient(cfg, audit, tool_declarations(catalog))
-    router = Router(matcher, gemini, cfg.offline_match_threshold, cfg.offline_mode)
+    router, executor = build_agent(cfg, audit, gate, {"cursor_control": cursor_control})
 
     prompt = "Perintah komputer: " + command_vocabulary() + ", ya, batal."
 
