@@ -39,6 +39,16 @@ _KEY_SPACE = 32
 MainThreadQueue = queue.Queue[Callable[[], None]]
 
 
+def handle_hud_click(assistant: VoiceAssistant, button: str) -> None:
+    """Act on a clicked HUD button. YA/BATAL answer the gate as `ConfirmSource.BUTTON`."""
+    if button == "ptt":
+        assistant.toggle_recording()
+    elif button in ("ya", "batal"):
+        assistant.respond(button == "ya", ConfirmSource.BUTTON)
+    else:
+        log.warning("Tombol HUD tidak dikenal: %s", button)
+
+
 def _build_assistant(
     cfg: Config,
     main_q: MainThreadQueue,
@@ -101,16 +111,16 @@ def _build_assistant(
         auto_stop_silence_ms=cfg.vad_silence_ms,
     )
 
-    hint = "SPASI (di HUD)"
+    hint = "SPASI / klik BICARA di HUD"
     try:
         hotkey = GlobalHotkey(cfg.ptt_key, assistant.start_recording, assistant.stop_recording)
         if hotkey.start():
-            hint = f"tahan {cfg.ptt_key.upper()} / SPASI"
+            hint = f"tahan {cfg.ptt_key.upper()} (global)"
             hotkeys.append(hotkey)
         else:
             log.warning(
                 "Hotkey global %s tidak aktif (izin Input Monitoring belum ada). "
-                "Pakai SPASI di jendela HUD.",
+                "Pakai SPASI atau tombol BICARA di jendela HUD.",
                 cfg.ptt_key,
             )
     except ValueError as exc:
@@ -231,6 +241,9 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
                 key = hud.render(
                     frame, face, hand, light, status, telemetry.snapshot(), assistant.status()
                 )
+
+            for button in hud.pop_clicks():
+                handle_hud_click(assistant, button)
 
             hud_now = time.perf_counter() * 1000.0
             if key in _KEY_QUIT:

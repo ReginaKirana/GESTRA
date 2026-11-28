@@ -2,9 +2,15 @@
 
 By default only landmarks are drawn on a dark canvas (no camera video). Press V to show
 the mirrored video underneath; it is only displayed, never stored.
+
+The assistant panel has clickable buttons (push-to-talk, and YA / BATAL while the safety
+gate waits). They are >= 52 px tall so the head cursor can hit them, and a click only
+counts when the button is pressed AND released on the same button.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import cv2
 import numpy as np
@@ -101,8 +107,182 @@ def _fmt_stage(snap: TelemetrySnapshot, name: str) -> str:
     return "-" if s is None else f"{s.mean_ms:.1f}/{s.p95_ms:.0f}"
 
 
+BUTTON_HEIGHT = 52  # primary action size from the design system (52-56 px)
+CONFIRM_BUTTON_HEIGHT = 56
+
+
+@dataclass(frozen=True, slots=True)
+class Button:
+    """A clickable HUD area (image pixel coordinates)."""
+
+    id: str  # "ptt" | "ya" | "batal"
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+    def contains(self, x: int, y: int) -> bool:
+        """True if (x, y) lies inside the button."""
+        return self.x0 <= x <= self.x1 and self.y0 <= y <= self.y1
+
+    def shifted(self, dx: int) -> Button:
+        """The same button moved `dx` pixels to the right."""
+        return Button(self.id, self.x0 + dx, self.y0, self.x1 + dx, self.y1)
+
+    @property
+    def height(self) -> int:
+        """Height in pixels."""
+        return self.y1 - self.y0
+
+
+class ClickTargets:
+    """Turns OpenCV mouse events into queued button ids (runs on the HUD thread)."""
+
+    def __init__(self) -> None:
+        self._buttons: list[Button] = []
+        self._pressed: str | None = None
+        self._clicks: list[str] = []
+
+    def set(self, buttons: list[Button]) -> None:
+        """Buttons drawn in the current frame."""
+        self._buttons = buttons
+
+    def _hit(self, x: int, y: int) -> str | None:
+        return next((b.id for b in self._buttons if b.contains(x, y)), None)
+
+    def on_mouse(self, event: int, x: int, y: int, flags: int = 0, param: object = None) -> None:
+        """`cv2.setMouseCallback` handler: press + release on the same button = click."""
+        if event == cv2.EVENT_LBUTTONDOWN:
+            self._pressed = self._hit(x, y)
+        elif event == cv2.EVENT_LBUTTONUP:
+            hit = self._hit(x, y)
+            if hit is not None and hit == self._pressed:
+                self._clicks.append(hit)
+            self._pressed = None
+
+    def pop(self) -> list[str]:
+        """Clicks since the last call."""
+        clicks, self._clicks = self._clicks, []
+        return clicks
+
+
+def _draw_button(
+    img: np.ndarray, b: Button, label: str, color: tuple[int, int, int], filled: bool
+) -> None:
+    if filled:
+        cv2.rectangle(img, (b.x0, b.y0), (b.x1, b.y1), color, -1)
+    cv2.rectangle(img, (b.x0, b.y0), (b.x1, b.y1), color, 2)
+    scale = 0.6
+    (tw, th), _ = cv2.getTextSize(label, _FONT, scale, 2)
+    org = ((b.x0 + b.x1 - tw) // 2, (b.y0 + b.y1 + th) // 2)
+    cv2.putText(img, label, org, _FONT, scale, NAVY if filled else color, 2, cv2.LINE_AA)
+
+
+def draw_assistant_panel(h: int, a: AssistantStatus) -> tuple[np.ndarray, list[Button]]:
+    """Right-hand voice/agent panel; returns the image and its buttons (panel coords)."""
+    panel = np.empty((h, PANEL_WIDTH, 3), dtype=np.uint8)
+    panel[:] = (24, 14, 10)
+    cv2.line(panel, (0, 0), (0, h), GREY, 1)
+    color = _VOICE_COLOR.get(a.state, WHITE)
+    cv2.rectangle(panel, (0, 0), (PANEL_WIDTH, 24), (0, 0, 0), -1)
+    _text(panel, f"SUARA: {a.state.value}", (8, 17), color, 0.5)
+
+    ptt = Button("ptt", 8, 32, PANEL_WIDTH - 8, 32 + BUTTON_HEIGHT)
+    recording = a.state is VoiceState.RECORDING
+    unavailable = a.state in (VoiceState.UNAVAILABLE, VoiceState.LOADING)
+    if recording:
+        _draw_button(panel, ptt, "STOP  (SPASI)", RED, True)
+    elif unavailable:
+        _draw_button(panel, ptt, "MIK BELUM SIAP", GREY, False)
+    else:
+        _draw_button(panel, ptt, "BICARA  (SPASI)", CYAN, True)
+
+    y = ptt.y1 + 20
+    if recording:
+        _text(panel, f"Merekam {a.recording_s:4.1f} s", (8, y), RED)
+        bar = int(min(1.0, a.level * 8) * (PANEL_WIDTH - 120))
+        cv2.rectangle(panel, (110, y - 10), (110 + bar, y - 2), RED, -1)
+    else:
+        _text(panel, f"Atau {a.ptt_hint}", (8, y), GREY)
+    y += 24
+    for label, value, col in (
+        ("Anda", a.transcript or "-", WHITE),
+        ("Rute", (f"{a.origin} ({a.score:.2f})" if a.origin == "offline" else a.origin) or "-",
+         CYAN),
+    ):  # fmt: skip
+        for line in _wrap(f"{label}: {value}", 40)[:3]:
+            _text(panel, line, (8, y), col)
+            y += 17
+        y += 4
+
+    _text(panel, "Rencana langkah:", (8, y), GREY)
+    y += 18
+    limit = h - 80
+    for i, step in enumerate(a.steps, 1):
+        if y > limit:
+            _text(panel, f"... +{len(a.steps) - i + 1} langkah", (8, y), GREY)
+            y += 17
+            break
+        icon, col = _STEP_STYLE.get(step.status, ("[ ]", GREY))
+        _text(panel, f"{icon} {i}. {step.label}"[:44], (8, y), col)
+        y += 17
+        if step.message and step.status is not ActionStatus.PLANNED:
+            _text(panel, f"     {step.message}"[:46], (8, y), GREY, 0.38)
+            y += 15
+    if not a.steps:
+        _text(panel, "-", (8, y), GREY)
+        y += 17
+
+    if a.message:
+        y = max(y + 6, h - 70)
+        for line in _wrap(a.message, 42)[:3]:
+            _text(panel, line, (8, y), AMBER)
+            y += 17
+    _text(panel, "SPASI/klik bicara   Y ya   N batal", (8, h - 7), GREY)
+    return panel, [ptt]
+
+
+def draw_confirmation(img: np.ndarray, a: AssistantStatus) -> list[Button]:
+    """Safety-gate overlay with YA / BATAL buttons; returns the buttons."""
+    assert a.pending is not None
+    h, w = img.shape[:2]
+    x0, y0, x1, y1 = 20, 30, w - 20, h - 30
+    overlay = img.copy()
+    cv2.rectangle(overlay, (x0, y0), (x1, y1), (20, 20, 20), -1)
+    img[:] = cv2.addWeighted(overlay, 0.85, img, 0.15, 0)
+    cv2.rectangle(img, (x0, y0), (x1, y1), AMBER, 2)
+    _text(img, "KONFIRMASI DIPERLUKAN", (x0 + 12, y0 + 24), AMBER, 0.6)
+
+    btn_top = y1 - 10 - CONFIRM_BUTTON_HEIGHT
+    mid = (x0 + x1) // 2
+    ya = Button("ya", x0 + 12, btn_top, mid - 8, y1 - 10)
+    batal = Button("batal", mid + 8, btn_top, x1 - 12, y1 - 10)
+
+    y = y0 + 50
+    for line in _wrap(a.pending.summary, 60)[:2]:
+        _text(img, line, (x0 + 12, y), WHITE, 0.5)
+        y += 20
+    room = max(0, (btn_top - 26 - y) // 16)
+    details = list(a.pending.details)
+    if len(details) > room > 0:  # keep a visible "more" line instead of silently cutting
+        details = details[: room - 1] + [f"... (+{len(a.pending.details) - room + 1} lainnya)"]
+    for d in details[:room]:
+        _text(img, f"- {d}"[:70], (x0 + 18, y), GREY)
+        y += 16
+    _text(
+        img,
+        f"Ucapkan YA / BATAL, jempol / telapak, Y / N, atau klik   ({a.pending_remaining_s:.0f} s)",
+        (x0 + 12, btn_top - 10),
+        CYAN,
+        0.42,
+    )
+    _draw_button(img, ya, "YA (Y)", GREEN, True)
+    _draw_button(img, batal, "BATAL (N)", AMBER, False)
+    return [ya, batal]
+
+
 class Hud:
-    """Renders the HUD and returns pressed keys."""
+    """Renders the HUD and returns pressed keys; clicks are read with `pop_clicks`."""
 
     def __init__(
         self,
@@ -115,7 +295,13 @@ class Hud:
         self.screen_size = screen_size
         self.low_light_threshold = low_light_threshold
         self.show_video = show_video
+        self.clicks = ClickTargets()
         cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
+        cv2.setMouseCallback(WINDOW, self.clicks.on_mouse)
+
+    def pop_clicks(self) -> list[str]:
+        """HUD buttons clicked since the last call ("ptt", "ya", "batal")."""
+        return self.clicks.pop()
 
     def _canvas(self, frame: CameraFrame) -> np.ndarray:
         h = int(round(self.width * frame.height / frame.width))
@@ -177,7 +363,7 @@ class Hud:
         # Mode banner
         mode_color = _MODE_COLOR[status.mode]
         cv2.rectangle(img, (0, 0), (w, 24), (0, 0, 0), -1)
-        _text(img, f"GESTRA M1  |  MODE: {status.mode.value}", (8, 17), mode_color, 0.5)
+        _text(img, f"GESTRA M2  |  MODE: {status.mode.value}", (8, 17), mode_color, 0.5)
 
         # Telemetry panel
         overlay = img.copy()
@@ -258,89 +444,17 @@ class Hud:
         cv2.rectangle(img, (0, h - 22), (w, h), (0, 0, 0), -1)
         _text(img, "Q keluar  P jeda  C kalibrasi  V video  R lepas darurat", (8, h - 7), GREY)
 
+        buttons: list[Button] = []
         if assistant is not None:
             if assistant.pending is not None:
-                self._draw_confirmation(img, assistant)
-            img = np.hstack([img, self._assistant_panel(h, assistant)])
+                buttons += draw_confirmation(img, assistant)
+            panel, panel_buttons = draw_assistant_panel(h, assistant)
+            buttons += [b.shifted(w) for b in panel_buttons]
+            img = np.hstack([img, panel])
+        self.clicks.set(buttons)
 
         cv2.imshow(WINDOW, img)
         return cv2.waitKey(1) & 0xFF
-
-    @staticmethod
-    def _assistant_panel(h: int, a: AssistantStatus) -> np.ndarray:
-        panel = np.empty((h, PANEL_WIDTH, 3), dtype=np.uint8)
-        panel[:] = (24, 14, 10)
-        cv2.line(panel, (0, 0), (0, h), GREY, 1)
-        color = _VOICE_COLOR.get(a.state, WHITE)
-        cv2.rectangle(panel, (0, 0), (PANEL_WIDTH, 24), (0, 0, 0), -1)
-        _text(panel, f"SUARA: {a.state.value}", (8, 17), color, 0.5)
-
-        y = 44
-        if a.state is VoiceState.RECORDING:
-            _text(panel, f"Merekam {a.recording_s:4.1f} s", (8, y), RED)
-            bar = int(min(1.0, a.level * 8) * (PANEL_WIDTH - 120))
-            cv2.rectangle(panel, (110, y - 10), (110 + bar, y - 2), RED, -1)
-        else:
-            _text(panel, f"Tekan {a.ptt_hint} untuk bicara", (8, y), GREY)
-        y += 24
-        for label, value, col in (
-            ("Anda", a.transcript or "-", WHITE),
-            (
-                "Rute",
-                (f"{a.origin} ({a.score:.2f})" if a.origin == "offline" else a.origin) or "-",
-                CYAN,
-            ),
-        ):
-            for line in _wrap(f"{label}: {value}", 40)[:3]:
-                _text(panel, line, (8, y), col)
-                y += 17
-            y += 4
-
-        _text(panel, "Rencana langkah:", (8, y), GREY)
-        y += 18
-        for i, step in enumerate(a.steps[:6], 1):
-            icon, col = _STEP_STYLE.get(step.status, ("[ ]", GREY))
-            _text(panel, f"{icon} {i}. {step.label}"[:44], (8, y), col)
-            y += 17
-            if step.message and step.status is not ActionStatus.PLANNED:
-                _text(panel, f"     {step.message}"[:46], (8, y), GREY, 0.38)
-                y += 15
-        if not a.steps:
-            _text(panel, "-", (8, y), GREY)
-            y += 17
-
-        if a.message:
-            y = max(y + 6, h - 70)
-            for line in _wrap(a.message, 42)[:3]:
-                _text(panel, line, (8, y), AMBER)
-                y += 17
-        _text(panel, "SPASI bicara   Y ya   N batal", (8, h - 7), GREY)
-        return panel
-
-    @staticmethod
-    def _draw_confirmation(img: np.ndarray, a: AssistantStatus) -> None:
-        assert a.pending is not None
-        h, w = img.shape[:2]
-        x0, y0, x1, y1 = 20, h // 2 - 95, w - 20, h // 2 + 95
-        overlay = img.copy()
-        cv2.rectangle(overlay, (x0, y0), (x1, y1), (20, 20, 20), -1)
-        img[:] = cv2.addWeighted(overlay, 0.85, img, 0.15, 0)
-        cv2.rectangle(img, (x0, y0), (x1, y1), AMBER, 2)
-        _text(img, "KONFIRMASI DIPERLUKAN", (x0 + 12, y0 + 24), AMBER, 0.6)
-        y = y0 + 50
-        for line in _wrap(a.pending.summary, 60)[:2]:
-            _text(img, line, (x0 + 12, y), WHITE, 0.5)
-            y += 20
-        for d in a.pending.details[:4]:
-            _text(img, f"- {d}"[:70], (x0 + 18, y), GREY)
-            y += 16
-        _text(
-            img,
-            f"Ucapkan YA / BATAL, jempol / telapak, atau Y / N   ({a.pending_remaining_s:.0f} s)",
-            (x0 + 12, y1 - 12),
-            CYAN,
-            0.42,
-        )
 
     def close(self) -> None:
         """Destroy the HUD window."""
