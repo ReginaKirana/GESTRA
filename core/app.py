@@ -96,8 +96,13 @@ def _build_assistant(
 
     def cursor_control(action: str) -> ActionResult:
         main_q.put(lambda: cursor_actions[action]())
-        labels = {"pause": "Kursor dijeda", "resume": "Kursor dilanjutkan"}
-        return ActionResult(ActionStatus.DONE, labels.get(action, "Kalibrasi ulang kursor"))
+        labels = {
+            "pause": "Kursor dijeda",
+            "resume": "Kursor dilanjutkan",
+            "recalibrate": "Kalibrasi ulang kursor",
+            "click": "Klik",
+        }
+        return ActionResult(ActionStatus.DONE, labels[action])
 
     router, executor = build_agent(cfg, audit, gate, {"cursor_control": cursor_control})
 
@@ -225,7 +230,10 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
             controller.toggle_pause(_now())
 
     cursor_actions.update(
-        pause=_pause, resume=_resume, recalibrate=lambda: controller.recalibrate(_now())
+        pause=_pause,
+        resume=_resume,
+        recalibrate=lambda: controller.recalibrate(_now()),
+        click=lambda: controller.click_now(_now()),
     )
     assistant.start(ptt_hint)
     lighting = LowLightMonitor.from_config(cfg)

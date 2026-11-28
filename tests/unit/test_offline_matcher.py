@@ -43,6 +43,8 @@ CASES = [
     ("jeda kursor", "cursor_control", {"action": "pause"}),
     ("lanjutkan kendali", "cursor_control", {"action": "resume"}),
     ("kalibrasi ulang", "cursor_control", {"action": "recalibrate"}),
+    ("Klik.", "cursor_control", {"action": "click"}),
+    ("klik di sini", "cursor_control", {"action": "click"}),
     ("buka tab baru", "press_shortcut", {"shortcut": "new_tab"}),
     ("tutup tab", "press_shortcut", {"shortcut": "close_tab"}),
     ("salin", "press_shortcut", {"shortcut": "copy"}),

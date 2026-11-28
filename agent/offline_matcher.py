@@ -267,6 +267,8 @@ COMMANDS: tuple[Command, ...] = (
                          "lanjutkan kendali"], ("cursor_control", {"action": "resume"})),
     _c("kalibrasi", ["kalibrasi kursor", "kalibrasi ulang", "kalibrasi kepala",
                      "atur ulang kursor"], ("cursor_control", {"action": "recalibrate"})),
+    _c("klik", ["klik", "klik kiri", "klik di sini", "klik sekarang", "tekan klik"],
+       ("cursor_control", {"action": "click"})),
     # Keyboard shortcuts / window
     _c("tab_baru", ["buka tab baru", "tab baru"], ("press_shortcut", {"shortcut": "new_tab"})),
     _c("tutup_tab", ["tutup tab", "tutup tab ini"], ("press_shortcut", {"shortcut": "close_tab"})),

@@ -38,7 +38,10 @@ DESCRIPTIONS: dict[str, str] = {
     "set_do_not_disturb": "Menyalakan atau mematikan mode Jangan Ganggu (Fokus) macOS.",
     "tell_time": "Memberi tahu jam sekarang.",
     "tell_date": "Memberi tahu tanggal hari ini.",
-    "cursor_control": "Menjeda, melanjutkan, atau mengkalibrasi ulang kursor kepala GESTRA.",
+    "cursor_control": (
+        "Menjeda, melanjutkan, mengkalibrasi ulang kursor kepala GESTRA, atau klik kiri di "
+        "posisi kursor."
+    ),
     "compose_email": "Membuka draf email baru (tidak mengirim).",
     "send_imessage": "Mengirim pesan iMessage ke kontak.",
     "run_macro": (

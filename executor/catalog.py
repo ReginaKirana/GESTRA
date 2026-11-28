@@ -145,7 +145,11 @@ def build_catalog() -> dict[str, ToolSpec]:
             "cursor_control",
             Cat.SYSTEM,
             False,
-            {"action": P("string", "Kursor kepala", enum=("pause", "resume", "recalibrate"))},
+            {
+                "action": P(
+                    "string", "Kursor kepala", enum=("pause", "resume", "recalibrate", "click")
+                )
+            },
             system.prepare_cursor_control,
         ),
         # macro (not risky itself: every expanded step is assessed and gated on its own)

@@ -343,7 +343,7 @@ def prepare_tell_date(args: dict[str, Any], ctx: ToolContext) -> Prepared:
 
 
 def prepare_cursor_control(args: dict[str, Any], ctx: ToolContext) -> Prepared:
-    """Pause / resume / recalibrate the head cursor (handled by the host app)."""
+    """Pause / resume / recalibrate / click at the head cursor (handled by the host app)."""
     action = args["action"]
     handler = ctx.host_handlers.get("cursor_control")
 
@@ -352,7 +352,12 @@ def prepare_cursor_control(args: dict[str, Any], ctx: ToolContext) -> Prepared:
             return _failed("Kendali kursor tidak tersedia")
         return handler(action)
 
-    labels = {"pause": "Jeda kursor", "resume": "Lanjutkan kursor", "recalibrate": "Kalibrasi"}
+    labels = {
+        "pause": "Jeda kursor",
+        "resume": "Lanjutkan kursor",
+        "recalibrate": "Kalibrasi",
+        "click": "Klik di posisi kursor",
+    }
     return Prepared(labels[action], run)
 
 
