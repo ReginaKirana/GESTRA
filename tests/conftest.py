@@ -43,7 +43,11 @@ def block_network(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 def make_config(**env: str) -> Config:
     """Config from defaults + overrides (never reads the developer's .env)."""
-    base = {"GEMINI_MODEL": "gemini-test-model", "GEMINI_API_KEY": "test-key-not-real"}
+    base = {
+        "LLM_PROVIDER": "google",
+        "GEMINI_MODEL": "gemini-test-model",
+        "GEMINI_API_KEY": "test-key-not-real",
+    }
     base.update(env)
     return load_config(None, environ=base)
 

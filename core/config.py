@@ -16,8 +16,9 @@ from dotenv import dotenv_values
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
-_PREFIXES = ("GESTRA_", "GEMINI_")
-_SECRET_KEYS = frozenset({"GEMINI_API_KEY"})
+_PREFIXES = ("GESTRA_", "GEMINI_", "LLM_", "OPENROUTER_")
+_SECRET_KEYS = frozenset({"GEMINI_API_KEY", "OPENROUTER_API_KEY"})
+LLM_PROVIDERS = ("openrouter", "google")
 
 
 class ConfigError(ValueError):
@@ -28,9 +29,13 @@ class ConfigError(ValueError):
 class Config:
     """Immutable, validated application configuration."""
 
-    # Gemini (used from Milestone 2). The key is never part of repr/logs.
+    # LLM agent (Milestone 2). Keys are never part of repr/logs.
+    # `llm_provider` is resolved: "openrouter" or "google" (see `_resolve_provider`).
+    llm_provider: str
     gemini_api_key: str = field(repr=False)
-    gemini_model: str
+    openrouter_api_key: str = field(repr=False)
+    openrouter_base_url: str
+    gemini_model: str  # for OpenRouter always "<vendor>/<model>", e.g. google/gemini-2.5-flash
     gemini_timeout_s: float
     gemini_max_retries: int
 
@@ -105,9 +110,19 @@ class Config:
     dnd_on_shortcut: str
     dnd_off_shortcut: str
 
+    # Text-to-speech feedback (macOS `say`, local)
+    tts_enabled: bool
+    tts_voice: str
+    tts_rate: int
+
     # Bridge (Milestone 3)
     ws_host: str
     ws_port: int
+
+    @property
+    def llm_api_key(self) -> str:
+        """API key of the selected provider ("" if missing)."""
+        return self.openrouter_api_key if self.llm_provider == "openrouter" else self.gemini_api_key
 
 
 # ---------------------------------------------------------------------------
@@ -173,7 +188,24 @@ def _non_negative(v: float) -> bool:
 
 
 _SPECS: tuple[_Spec, ...] = (
+    _Spec(
+        "LLM_PROVIDER",
+        "llm_provider",
+        lambda s: s.strip().lower(),
+        "auto",
+        lambda v: v in {"auto", *LLM_PROVIDERS},
+        "auto/openrouter/google",
+    ),
     _Spec("GEMINI_API_KEY", "gemini_api_key", _parse_str, ""),
+    _Spec("OPENROUTER_API_KEY", "openrouter_api_key", _parse_str, ""),
+    _Spec(
+        "OPENROUTER_BASE_URL",
+        "openrouter_base_url",
+        lambda s: s.strip().rstrip("/"),
+        "https://openrouter.ai/api/v1",
+        lambda v: v.startswith("https://"),
+        "URL https://",
+    ),
     _Spec("GEMINI_MODEL", "gemini_model", _parse_str, ""),
     _Spec("GEMINI_TIMEOUT_S", "gemini_timeout_s", _parse_float, "15", _positive, "> 0"),
     _Spec("GEMINI_MAX_RETRIES", "gemini_max_retries", _parse_int, "2", _between(0, 10), "0-10"),
@@ -397,6 +429,9 @@ _SPECS: tuple[_Spec, ...] = (
         bool,
         "tidak boleh kosong",
     ),
+    _Spec("GESTRA_TTS_ENABLED", "tts_enabled", _parse_bool, "true"),
+    _Spec("GESTRA_TTS_VOICE", "tts_voice", _parse_str, "Damayanti", bool, "tidak boleh kosong"),
+    _Spec("GESTRA_TTS_RATE", "tts_rate", _parse_int, "185", _between(90, 360), "90-360"),
     _Spec(
         "GESTRA_WS_HOST",
         "ws_host",
@@ -447,7 +482,30 @@ def load_config(
 
     if errors:
         raise ConfigError("Konfigurasi .env tidak valid:\n  - " + "\n  - ".join(errors))
+    _resolve_provider(values)
     return Config(**values)
+
+
+def _resolve_provider(values: dict[str, Any]) -> None:
+    """Resolve LLM_PROVIDER=auto and normalise keys/model for the chosen provider.
+
+    auto -> "google" only for a Google AI key ("AIza...") without an OpenRouter key;
+    otherwise OpenRouter (the default). An OpenRouter key ("sk-or-...") placed in
+    GEMINI_API_KEY is used as OPENROUTER_API_KEY. For OpenRouter a bare model name
+    ("gemini-2.5-flash") gets the "google/" vendor prefix.
+    """
+    gemini_key: str = values["gemini_api_key"]
+    if gemini_key.startswith("sk-or-") and not values["openrouter_api_key"]:
+        values["openrouter_api_key"] = gemini_key
+        values["gemini_api_key"] = ""
+    if values["llm_provider"] == "auto":
+        google_only = (
+            values["gemini_api_key"].startswith("AIza") and not values["openrouter_api_key"]
+        )
+        values["llm_provider"] = "google" if google_only else "openrouter"
+    model: str = values["gemini_model"]
+    if values["llm_provider"] == "openrouter" and model and "/" not in model:
+        values["gemini_model"] = f"google/{model}"
 
 
 def stt_model_path(cfg: Config) -> Path:

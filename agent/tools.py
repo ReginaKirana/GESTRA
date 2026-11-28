@@ -104,3 +104,18 @@ def gemini_tools(declarations: list[ToolDeclaration]) -> list[Any]:
             )
         )
     return [types.Tool(function_declarations=funcs)]
+
+
+def openai_tools(declarations: list[ToolDeclaration]) -> list[dict[str, Any]]:
+    """OpenAI-compatible `tools` list (used for OpenRouter function calling)."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": d.name,
+                "description": f"[{d.category.value}] {d.description}",
+                "parameters": d.parameters,
+            },
+        }
+        for d in declarations
+    ]
