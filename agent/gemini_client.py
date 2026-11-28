@@ -7,6 +7,7 @@ In offline mode no client is ever created and no request is made.
 
 from __future__ import annotations
 
+import importlib
 import logging
 import time
 from collections.abc import Callable
@@ -59,14 +60,22 @@ def _is_retriable(exc: BaseException) -> bool:
             return True
         if isinstance(exc, errors.ClientError):
             return getattr(exc, "code", None) in (408, 429)
-    try:
-        import httpx
-
-        if isinstance(exc, httpx.TimeoutException | httpx.TransportError):
+    # google-genai uses `httpx` or its drop-in fork `httpx2`, depending on the version.
+    for transport in _transport_modules():
+        if isinstance(exc, transport.TimeoutException | transport.TransportError):
             return True
-    except ImportError:  # pragma: no cover
-        pass
     return isinstance(exc, TimeoutError | ConnectionError)
+
+
+def _transport_modules() -> list[Any]:
+    """HTTP transport modules that google-genai may use (whichever are installed)."""
+    modules = []
+    for name in ("httpx", "httpx2"):
+        try:
+            modules.append(importlib.import_module(name))
+        except ImportError:
+            continue
+    return modules
 
 
 class GeminiClient:

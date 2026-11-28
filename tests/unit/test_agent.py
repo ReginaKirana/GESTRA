@@ -1,10 +1,16 @@
 """Unit tests for agent.tools, agent.gemini_client, and agent.router."""
 
-import httpx
 import pytest
 from google.genai import errors
 
-from agent.gemini_client import FALLBACK_MESSAGE, GeminiClient, GeminiError, OfflineModeError
+from agent.gemini_client import (
+    FALLBACK_MESSAGE,
+    GeminiClient,
+    GeminiError,
+    OfflineModeError,
+    _is_retriable,
+    _transport_modules,
+)
 from agent.offline_matcher import OfflineMatcher
 from agent.router import Router, split_steps
 from agent.tools import DESCRIPTIONS, gemini_tools, tool_declarations
@@ -31,6 +37,11 @@ def test_gemini_tool_conversion() -> None:
 
 
 # ------------------------------------------------------------------ gemini
+
+# The HTTP transport google-genai actually uses here (httpx or its fork httpx2).
+TRANSPORTS = _transport_modules()
+assert TRANSPORTS, "google-genai needs httpx or httpx2"
+http = TRANSPORTS[-1]
 
 
 def _client(cfg=None, *responses, sleeps=None):
@@ -87,7 +98,7 @@ def test_retries_transient_errors_with_backoff() -> None:
     client = _client(
         make_config(GEMINI_MAX_RETRIES="2"),
         errors.ServerError(503, {"error": {"message": "x"}}),
-        httpx.ReadTimeout("timeout"),
+        http.ReadTimeout("timeout"),
         FakeResponse([FakeCall("open_app", {"name": "Safari"})]),
         sleeps=sleeps,
     )
@@ -99,11 +110,19 @@ def test_retries_transient_errors_with_backoff() -> None:
 def test_gives_up_after_max_retries() -> None:
     client = _client(
         make_config(GEMINI_MAX_RETRIES="1"),
-        httpx.ConnectError("down"),
-        httpx.ConnectError("down"),
+        http.ConnectError("down"),
+        http.ConnectError("down"),
     )
     with pytest.raises(GeminiError, match="belum dipahami"):
         client.plan("x")
+
+
+@pytest.mark.parametrize("module", TRANSPORTS, ids=lambda m: m.__name__)
+def test_transport_errors_of_every_installed_http_stack_are_retriable(module) -> None:
+    assert _is_retriable(module.ReadTimeout("t"))
+    assert _is_retriable(module.ConnectError("c"))
+    assert _is_retriable(TimeoutError()) and _is_retriable(ConnectionError())
+    assert not _is_retriable(ValueError("bug"))
 
 
 def test_non_retriable_error_fails_fast() -> None:
