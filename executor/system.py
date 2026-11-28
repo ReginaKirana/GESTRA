@@ -305,6 +305,26 @@ def prepare_set_dark_mode(args: dict[str, Any], ctx: ToolContext) -> Prepared:
     return Prepared("Ubah pengaturan sistem: " + ("mode gelap" if enabled else "mode terang"), run)
 
 
+def prepare_set_do_not_disturb(args: dict[str, Any], ctx: ToolContext) -> Prepared:
+    """Turn Do Not Disturb on/off via a user-made Shortcuts.app shortcut (risky)."""
+    enabled = bool(args["enabled"])
+    name = ctx.dnd_shortcuts[0 if enabled else 1]
+
+    def run() -> ActionResult:
+        if ctx.runner(["shortcuts", "run", name]).returncode != 0:
+            return _failed(
+                f"Pintasan '{name}' tidak ditemukan. Buat di app Shortcuts: "
+                "Atur Fokus > Jangan Ganggu > " + ("Nyala" if enabled else "Mati")
+            )
+        return _done("Jangan Ganggu " + ("aktif" if enabled else "dimatikan"))
+
+    return Prepared(
+        "Ubah pengaturan sistem: Jangan Ganggu " + ("nyala" if enabled else "mati"),
+        run,
+        (f"Menjalankan pintasan Shortcuts '{name}'",),
+    )
+
+
 def prepare_tell_time(args: dict[str, Any], ctx: ToolContext) -> Prepared:
     """Answer with the current time (local, no action)."""
     return Prepared("Jam sekarang", lambda: _done(f"Sekarang pukul {datetime.now():%H.%M}"))

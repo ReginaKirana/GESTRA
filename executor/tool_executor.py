@@ -12,6 +12,7 @@ from dataclasses import dataclass
 
 from core.events import ActionRequest, ActionResult, ActionStatus, PermissionCategory
 from executor.audit import AuditLog
+from executor.macros import MACRO_TOOL, MACROS
 from executor.registry import Prepared, ToolContext, ToolError, ToolSpec, validate_args
 from executor.safety_gate import SafetyGate
 
@@ -53,10 +54,60 @@ class ToolExecutor:
         args = validate_args(spec, request.args)
         return Assessment(spec, args, spec.category, spec.is_risky(args))
 
+    def expand(self, steps: Sequence[ActionRequest]) -> list[ActionRequest]:
+        """Replace valid `run_macro` steps with the macro's fixed steps (executor-defined).
+
+        Invalid macro requests are kept as-is so that `execute` rejects and audits them.
+        """
+        out: list[ActionRequest] = []
+        for step in steps:
+            if step.tool != MACRO_TOOL or MACRO_TOOL not in self.catalog:
+                out.append(step)
+                continue
+            try:
+                args = validate_args(self.catalog[MACRO_TOOL], step.args)
+            except ToolError:
+                out.append(step)
+                continue
+            out += [
+                ActionRequest(tool, dict(a), step.origin, step.utterance)
+                for tool, a in MACROS[args["name"]].steps
+            ]
+        return out
+
+    def _execute_macro(self, request: ActionRequest) -> ActionResult:
+        steps = self.expand([request])
+        if len(steps) == 1 and steps[0] is request:  # invalid macro name/arguments
+            return self._reject(request)
+        self.audit.record(
+            "makro_diurai",
+            tool=request.tool,
+            origin=request.origin,
+            args=dict(request.args),
+            steps=[s.tool for s in steps],
+        )
+        results = self.execute_plan(steps)
+        failed = next((r for r in results if not r.ok), None)
+        if failed is not None:
+            return failed
+        return ActionResult(ActionStatus.DONE, f"Makro selesai ({len(results)} langkah)")
+
+    def _reject(self, request: ActionRequest) -> ActionResult:
+        base = {"tool": request.tool, "origin": request.origin, "utterance": request.utterance}
+        try:
+            self.assess(request)
+            reason = "makro tidak valid"
+        except ToolError as exc:
+            reason = str(exc)
+        self.audit.record("ditolak", **base, args=dict(request.args), reason=reason)
+        return ActionResult(ActionStatus.FAILED, reason)
+
     def execute(
         self, request: ActionRequest, on_status: Callable[[ActionStatus, str], None] | None = None
     ) -> ActionResult:
-        """Execute one request (blocking at the gate if risky)."""
+        """Execute one request (blocking at the gate if risky). Macros run step by step."""
+        if request.tool == MACRO_TOOL:
+            return self._execute_macro(request)
 
         def report(status: ActionStatus, msg: str) -> None:
             if on_status is not None:
@@ -112,7 +163,11 @@ class ToolExecutor:
     def execute_plan(
         self, steps: Sequence[ActionRequest], on_step: StepCallback | None = None
     ) -> list[ActionResult]:
-        """Run steps in order; stop at the first cancelled/failed step (rest = skipped)."""
+        """Run steps in order; stop at the first cancelled/failed step (rest = skipped).
+
+        Macros are expanded first, so `on_step` indices refer to `expand(steps)`.
+        """
+        steps = self.expand(steps)
         results: list[ActionResult] = []
         for i, step in enumerate(steps):
 

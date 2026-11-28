@@ -152,6 +152,7 @@ class PermissionCategory(StrEnum):
     WEB = "web"
     SYSTEM = "system"
     MESSAGE = "message"
+    MACRO = "macro"  # fixed sequence of other tools; every step is gated on its own
 
 
 class VoiceState(StrEnum):

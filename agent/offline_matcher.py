@@ -271,11 +271,25 @@ COMMANDS: tuple[Command, ...] = (
        ("tell_time", {})),
     _c("tanggal", ["tanggal berapa hari ini", "hari ini tanggal berapa", "hari apa sekarang"],
        ("tell_date", {})),
-    # Messages (draft only) and macro
+    # Do Not Disturb (system setting: risky, always gated)
+    _c("jangan_ganggu_nyala", ["aktifkan jangan ganggu", "nyalakan jangan ganggu",
+                               "mode jangan ganggu", "aktifkan mode senyap", "mode senyap"],
+       ("set_do_not_disturb", {"enabled": True})),
+    _c("jangan_ganggu_mati", ["matikan jangan ganggu", "nonaktifkan jangan ganggu",
+                              "matikan mode senyap"],
+       ("set_do_not_disturb", {"enabled": False})),
+    # Messages (draft only)
     _c("email_baru", ["buat email baru", "tulis email baru", "email baru"],
        ("compose_email", {})),
+    # Macros (steps are fixed in executor/macros.py and gated one by one)
     _c("mode_kerja", ["mode kerja", "aktifkan mode kerja"],
-       ("open_app", {"name": "Calendar"}), ("open_app", {"name": "Notes"})),
+       ("run_macro", {"name": "mode_kerja"})),
+    _c("mode_fokus", ["mode fokus", "aktifkan mode fokus"],
+       ("run_macro", {"name": "mode_fokus"})),
+    _c("mode_presentasi", ["mode presentasi", "aktifkan mode presentasi", "siapkan presentasi"],
+       ("run_macro", {"name": "mode_presentasi"})),
+    _c("mode_kuliah", ["mode kuliah", "aktifkan mode kuliah", "siap kuliah"],
+       ("run_macro", {"name": "mode_kuliah"})),
 )  # fmt: skip
 
 # ------------------------------------------------------------- confirmation

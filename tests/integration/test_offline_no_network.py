@@ -22,7 +22,13 @@ def test_offline_mode_routes_and_executes_without_network(block_network, ctx, au
         plan = router.route(CommandIntent(text))
         assert plan.origin == "offline", text
         assert plan.steps[0].tool == tool
-        if tool not in {"trash_files", "move_files", "undo_last", "set_dark_mode"}:
+        if tool not in {
+            "trash_files",
+            "move_files",
+            "undo_last",
+            "set_dark_mode",
+            "set_do_not_disturb",
+        }:
             executor.execute_plan(plan.steps)
     assert block_network == []
 

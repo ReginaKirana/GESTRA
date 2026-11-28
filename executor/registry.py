@@ -63,6 +63,8 @@ class ToolContext:
     max_files: int = 200
     host_handlers: dict[str, Callable[..., ActionResult]] = field(default_factory=dict)
     key_poster: Callable[..., None] | None = None  # Quartz keyboard/media events
+    # Shortcuts.app shortcut names that turn Do Not Disturb on / off.
+    dnd_shortcuts: tuple[str, str] = ("GESTRA Fokus Nyala", "GESTRA Fokus Mati")
 
 
 PrepareFn = Callable[[dict[str, Any], ToolContext], Prepared]

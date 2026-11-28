@@ -57,7 +57,12 @@ CASES = [
     ("jam berapa sekarang", "tell_time", {}),
     ("hari ini tanggal berapa", "tell_date", {}),
     ("buat email baru", "compose_email", {}),
-    ("mode kerja", "open_app", {"name": "Calendar"}),
+    ("aktifkan jangan ganggu", "set_do_not_disturb", {"enabled": True}),
+    ("matikan mode senyap", "set_do_not_disturb", {"enabled": False}),
+    ("mode kerja", "run_macro", {"name": "mode_kerja"}),
+    ("aktifkan mode fokus", "run_macro", {"name": "mode_fokus"}),
+    ("mode presentasi", "run_macro", {"name": "mode_presentasi"}),
+    ("Mode kuliah.", "run_macro", {"name": "mode_kuliah"}),
 ]
 
 
@@ -113,8 +118,19 @@ def test_unknown_commands_stay_below_threshold(matcher: OfflineMatcher, text: st
     assert result is None or result.score < THRESHOLD
 
 
-def test_mode_kerja_macro_is_multi_step(matcher: OfflineMatcher) -> None:
-    assert [t for t, _ in matcher.match("mode kerja").actions] == ["open_app", "open_app"]
+def test_macros_resolve_to_run_macro_only(matcher: OfflineMatcher) -> None:
+    # The matcher only names the macro; its steps live in executor/macros.py.
+    assert matcher.match("mode kerja").actions == [("run_macro", {"name": "mode_kerja"})]
+
+
+def test_every_offline_action_is_a_valid_catalog_call(matcher: OfflineMatcher) -> None:
+    from executor.catalog import build_catalog
+    from executor.registry import validate_args
+
+    catalog = build_catalog()
+    for text, _, _ in CASES:
+        for tool, args in matcher.match(text).actions:
+            validate_args(catalog[tool], args)
 
 
 @pytest.mark.parametrize(

@@ -37,7 +37,7 @@ def test_categories_and_risk_flags() -> None:
     risky = {name for name, s in cat.items() if s.risky}
     assert risky == {
         "force_quit_app", "trash_files", "move_files", "undo_last", "set_dark_mode",
-        "send_imessage",
+        "set_do_not_disturb", "send_imessage",
     }  # fmt: skip
 
 

@@ -35,11 +35,17 @@ DESCRIPTIONS: dict[str, str] = {
     "screenshot": "Mengambil tangkapan layar ke Desktop.",
     "sleep_display": "Mematikan/menidurkan layar.",
     "set_dark_mode": "Mengubah tampilan sistem ke mode gelap atau terang.",
+    "set_do_not_disturb": "Menyalakan atau mematikan mode Jangan Ganggu (Fokus) macOS.",
     "tell_time": "Memberi tahu jam sekarang.",
     "tell_date": "Memberi tahu tanggal hari ini.",
     "cursor_control": "Menjeda, melanjutkan, atau mengkalibrasi ulang kursor kepala GESTRA.",
     "compose_email": "Membuka draf email baru (tidak mengirim).",
     "send_imessage": "Mengirim pesan iMessage ke kontak.",
+    "run_macro": (
+        "Menjalankan makro tetap: mode_kerja (Kalender + Catatan), mode_fokus (tutup Pesan & "
+        "Slack, Jangan Ganggu), mode_presentasi (Keynote layar penuh, Jangan Ganggu), "
+        "mode_kuliah (Zoom + Notion, Jangan Ganggu)."
+    ),
 }
 
 

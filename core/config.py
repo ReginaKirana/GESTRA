@@ -102,6 +102,8 @@ class Config:
     # Safety gate & executor (Milestone 2)
     confirm_timeout_s: float
     max_files_per_action: int
+    dnd_on_shortcut: str
+    dnd_off_shortcut: str
 
     # Bridge (Milestone 3)
     ws_host: str
@@ -378,6 +380,22 @@ _SPECS: tuple[_Spec, ...] = (
         "200",
         _between(1, 10000),
         "1-10000",
+    ),
+    _Spec(
+        "GESTRA_DND_ON_SHORTCUT",
+        "dnd_on_shortcut",
+        _parse_str,
+        "GESTRA Fokus Nyala",
+        bool,
+        "tidak boleh kosong",
+    ),
+    _Spec(
+        "GESTRA_DND_OFF_SHORTCUT",
+        "dnd_off_shortcut",
+        _parse_str,
+        "GESTRA Fokus Mati",
+        bool,
+        "tidak boleh kosong",
     ),
     _Spec(
         "GESTRA_WS_HOST",

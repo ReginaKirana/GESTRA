@@ -29,6 +29,7 @@ Aturan:
   sesuai urutan langkah.
 - Untuk folder gunakan nama: Unduhan, Dokumen, Desktop, Gambar, Musik, Film.
 - Untuk pola file gunakan wildcard, mis. "*.tmp".
+- Untuk "mode kerja/fokus/presentasi/kuliah" gunakan tool run_macro.
 - Kamu TIDAK bisa mengonfirmasi aksi atas nama pengguna. Konfirmasi selalu ditangani sistem.
 - Jika perintah tidak jelas atau tidak bisa dilakukan, jawab singkat dalam Bahasa Indonesia
   tanpa memanggil tool."""

@@ -273,12 +273,13 @@ class VoiceAssistant:
         """Route and execute one intent (blocking; runs on the agent thread)."""
         self._update(state=VoiceState.ROUTING, steps=(), message="", origin="", score=0.0)
         plan = self.router.route(intent, wav)
-        steps = tuple(PlanStep(step_label(s)) for s in plan.steps)
+        requests = self.executor.expand(plan.steps)  # macros -> their fixed steps
+        steps = tuple(PlanStep(step_label(s)) for s in requests)
         self._update(origin=plan.origin, score=plan.score, steps=steps, message=plan.message)
-        if not plan.steps:
+        if not requests:
             self._update(state=VoiceState.IDLE)
             return
         self._update(state=VoiceState.EXECUTING)
-        results = self.executor.execute_plan(plan.steps, on_step=self._set_step)
+        results = self.executor.execute_plan(requests, on_step=self._set_step)
         last = next((r for r in reversed(results) if r.status is not ActionStatus.SKIPPED), None)
         self._update(state=VoiceState.IDLE, message=last.message if last else "")

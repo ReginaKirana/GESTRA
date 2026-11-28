@@ -61,7 +61,11 @@ def _build_assistant(
         labels = {"pause": "Kursor dijeda", "resume": "Kursor dilanjutkan"}
         return ActionResult(ActionStatus.DONE, labels.get(action, "Kalibrasi ulang kursor"))
 
-    ctx = ToolContext(max_files=cfg.max_files_per_action, host_handlers={})
+    ctx = ToolContext(
+        max_files=cfg.max_files_per_action,
+        host_handlers={},
+        dnd_shortcuts=(cfg.dnd_on_shortcut, cfg.dnd_off_shortcut),
+    )
     ctx.host_handlers["cursor_control"] = cursor_control
     executor = ToolExecutor(catalog, gate, audit, ctx)
 

@@ -2,12 +2,13 @@
 
 This is the single source of truth for risk. Risky = deleting/moving files, sending
 messages, payments/transactions, changing system settings, force-quitting apps.
+Macros are never risky themselves: the executor expands them and gates each step.
 """
 
 from __future__ import annotations
 
 from core.events import PermissionCategory as Cat
-from executor import files, system
+from executor import files, macros, system
 from executor.registry import ParamSpec as P
 from executor.registry import ToolSpec
 
@@ -131,6 +132,13 @@ def build_catalog() -> dict[str, ToolSpec]:
             {"enabled": P("boolean", "true = mode gelap")},
             system.prepare_set_dark_mode,
         ),
+        ToolSpec(
+            "set_do_not_disturb",
+            Cat.SYSTEM,
+            True,
+            {"enabled": P("boolean", "true = aktifkan Jangan Ganggu")},
+            system.prepare_set_do_not_disturb,
+        ),
         ToolSpec("tell_time", Cat.SYSTEM, False, {}, system.prepare_tell_time),
         ToolSpec("tell_date", Cat.SYSTEM, False, {}, system.prepare_tell_date),
         ToolSpec(
@@ -139,6 +147,14 @@ def build_catalog() -> dict[str, ToolSpec]:
             False,
             {"action": P("string", "Kursor kepala", enum=("pause", "resume", "recalibrate"))},
             system.prepare_cursor_control,
+        ),
+        # macro (not risky itself: every expanded step is assessed and gated on its own)
+        ToolSpec(
+            macros.MACRO_TOOL,
+            Cat.MACRO,
+            False,
+            {"name": P("string", "Nama makro", enum=tuple(macros.MACROS))},
+            macros.prepare_run_macro,
         ),
         # message
         ToolSpec(
