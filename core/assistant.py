@@ -311,4 +311,8 @@ class VoiceAssistant:
         self._update(state=VoiceState.EXECUTING)
         results = self.executor.execute_plan(requests, on_step=self._set_step)
         last = next((r for r in reversed(results) if r.status is not ActionStatus.SKIPPED), None)
-        self._update(state=VoiceState.IDLE, message=last.message if last else "")
+        message = last.message if last else ""
+        failed = [r for r in results if r.status is ActionStatus.FAILED]
+        if failed and last is not None and last.ok:  # macro continued past failed steps
+            message = f"{message}. Peringatan: {len(failed)} langkah gagal dan dilewati."
+        self._update(state=VoiceState.IDLE, message=message)

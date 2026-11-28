@@ -5,7 +5,9 @@ a macro by name; it cannot define or change the steps. The executor expands a ma
 its steps before running, and every step is validated, risk-assessed, and (if risky)
 stopped at the safety gate on its own, exactly like a step the user asked for directly.
 Steps that change system settings (Do Not Disturb) come last so that a cancelled or
-failed confirmation does not skip the harmless steps.
+failed confirmation does not skip the harmless steps. If a harmless step FAILS (e.g. an
+app is not installed) the executor warns and continues with the next macro step; a
+cancelled confirmation or a failed risky step still stops the rest.
 """
 
 from __future__ import annotations
@@ -65,8 +67,8 @@ MACROS: Mapping[str, Macro] = MappingProxyType(
             _m(
                 "mode_kuliah",
                 "Mode kuliah",
-                ("open_app", {"name": "zoom.us"}),
-                ("open_app", {"name": "Notion"}),
+                ("open_app", {"name": "Safari"}),  # built into macOS: always available
+                ("open_app", {"name": "Notes"}),
                 _DND_ON,
             ),
         )

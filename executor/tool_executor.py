@@ -70,7 +70,7 @@ class ToolExecutor:
                 out.append(step)
                 continue
             out += [
-                ActionRequest(tool, dict(a), step.origin, step.utterance)
+                ActionRequest(tool, dict(a), step.origin, step.utterance, macro=args["name"])
                 for tool, a in MACROS[args["name"]].steps
             ]
         return out
@@ -87,10 +87,30 @@ class ToolExecutor:
             steps=[s.tool for s in steps],
         )
         results = self.execute_plan(steps)
-        failed = next((r for r in results if not r.ok), None)
-        if failed is not None:
-            return failed
+        if any(r.status is ActionStatus.SKIPPED for r in results):  # stopped early
+            return next(r for r in results if not r.ok)
+        failed = [r for r in results if r.status is ActionStatus.FAILED]
+        if failed:
+            return ActionResult(
+                ActionStatus.DONE,
+                f"Makro selesai dengan {len(failed)} peringatan: "
+                + "; ".join(r.message for r in failed),
+            )
         return ActionResult(ActionStatus.DONE, f"Makro selesai ({len(results)} langkah)")
+
+    def _continue_after(self, step: ActionRequest, result: ActionResult) -> bool:
+        """True if a failed macro step may be skipped (failed, not cancelled, not risky)."""
+        if not step.macro or result.status is not ActionStatus.FAILED:
+            return False
+        try:
+            risky = self.assess(step).risky
+        except ToolError:
+            return False
+        if not risky:
+            self.audit.record(
+                "makro_lanjut", tool=step.tool, macro=step.macro, reason=result.message
+            )
+        return not risky
 
     def _reject(self, request: ActionRequest) -> ActionResult:
         base = {"tool": request.tool, "origin": request.origin, "utterance": request.utterance}
@@ -166,6 +186,8 @@ class ToolExecutor:
         """Run steps in order; stop at the first cancelled/failed step (rest = skipped).
 
         Macros are expanded first, so `on_step` indices refer to `expand(steps)`.
+        Exception: a non-risky macro step that FAILED (e.g. app not installed) is skipped
+        with a warning and the macro continues. A cancellation always stops the plan.
         """
         steps = self.expand(steps)
         results: list[ActionResult] = []
@@ -178,7 +200,7 @@ class ToolExecutor:
             result = self.execute(step, status_cb)
             status_cb(result.status, result.message)
             results.append(result)
-            if not result.ok:
+            if not result.ok and not self._continue_after(step, result):
                 for j in range(i + 1, len(steps)):
                     skipped = ActionResult(ActionStatus.SKIPPED, "Dilewati")
                     results.append(skipped)

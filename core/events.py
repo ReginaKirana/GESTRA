@@ -189,6 +189,9 @@ class ActionRequest:
     args: Mapping[str, Any] = field(default_factory=dict)
     origin: str = "offline"  # "offline" | "gemini" | "user"
     utterance: str = ""
+    # Set only by the executor when it expands a fixed macro (never from LLM output):
+    # a failed, non-risky macro step is skipped with a warning instead of ending the plan.
+    macro: str = ""
 
 
 class ActionStatus(StrEnum):
