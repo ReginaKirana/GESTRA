@@ -20,9 +20,10 @@ import numpy as np
 
 from agent.gemini_client import FALLBACK_MESSAGE
 from agent.offline_matcher import interpret_confirmation
-from agent.router import Router
+from agent.router import RoutePlan, Router
 from agent.stt import AudioRecorder, EnergyVAD, LocalSTT, MicrophoneError, encode_wav
 from core.events import ActionRequest, ActionStatus, CommandIntent, ConfirmSource, VoiceState
+from executor.macros import MACRO_TOOL
 from executor.safety_gate import PendingConfirmation, SafetyGate
 from executor.tool_executor import ToolExecutor
 from executor.tts import Speaker
@@ -97,7 +98,9 @@ class VoiceAssistant:
         self._lock = threading.Lock()
         self._status = AssistantStatus()
         self._audio_q: queue.Queue[np.ndarray | None] = queue.Queue()
-        self._intent_q: queue.Queue[tuple[CommandIntent, bytes | None] | None] = queue.Queue()
+        self._intent_q: queue.Queue[tuple[CommandIntent | RoutePlan, bytes | None] | None] = (
+            queue.Queue()
+        )
         self._threads: list[threading.Thread] = []
         self._running = False
 
@@ -224,9 +227,20 @@ class VoiceAssistant:
         if rec.full or spoke_then_silent:
             self.stop_recording()
 
-    def respond(self, approved: bool, source: ConfirmSource) -> bool:
-        """Answer the safety gate from a user channel (keyboard/gesture/button)."""
-        return self.gate.respond(approved, source)
+    def respond(
+        self, approved: bool, source: ConfirmSource, confirmation_id: int | None = None
+    ) -> bool:
+        """Answer the safety gate from a user channel (keyboard/gesture/button/UI)."""
+        return self.gate.respond(approved, source, confirmation_id)
+
+    def run_macro(self, name: str) -> None:
+        """Queue a fixed macro chosen by the user (UI quick button).
+
+        It runs on the agent thread like any plan: the executor expands it and every
+        step is assessed and gated on its own.
+        """
+        request = ActionRequest(MACRO_TOOL, {"name": name}, origin="user", utterance=name)
+        self._intent_q.put((RoutePlan("user", (request,), f"makro {name}", 1.0), None))
 
     def has_pending(self) -> bool:
         """True while the safety gate waits for the user."""
@@ -295,12 +309,18 @@ class VoiceAssistant:
             if item is None:
                 break
             intent, wav = item
-            self.process(intent, wav)
+            if isinstance(intent, RoutePlan):
+                self._run_plan(intent)
+            else:
+                self.process(intent, wav)
 
     def process(self, intent: CommandIntent, wav: bytes | None = None) -> None:
         """Route and execute one intent (blocking; runs on the agent thread)."""
         self._update(state=VoiceState.ROUTING, steps=(), message="", origin="", score=0.0)
-        plan = self.router.route(intent, wav)
+        self._run_plan(self.router.route(intent, wav))
+
+    def _run_plan(self, plan: RoutePlan) -> None:
+        self._update(state=VoiceState.ROUTING, steps=(), message="", origin="", score=0.0)
         requests = self.executor.expand(plan.steps)  # macros -> their fixed steps
         steps = tuple(PlanStep(step_label(s)) for s in requests)
         self._update(origin=plan.origin, score=plan.score, steps=steps, message=plan.message)

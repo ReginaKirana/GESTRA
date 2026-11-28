@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import queue
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from agent.gemini_client import GeminiClient
 from agent.offline_matcher import OfflineMatcher, command_vocabulary, installed_apps
@@ -13,9 +13,18 @@ from agent.router import Router
 from agent.stt import AudioRecorder, EnergyVAD, GlobalHotkey, LocalSTT
 from agent.tools import tool_declarations
 from core.assistant import VoiceAssistant
+from core.bridge import Bridge, BridgeError, BridgePublisher, BridgeSettings
 from core.config import Config, stt_model_path, whisper_language
 from core.controller import ConfirmationHooks, Controller
-from core.events import ActionResult, ActionStatus, ConfirmSource
+from core.events import (
+    ActionResult,
+    ActionStatus,
+    BridgeCommand,
+    BridgeInbound,
+    BridgeMessage,
+    BridgeOutbound,
+    ConfirmSource,
+)
 from executor.audit import AuditLog
 from executor.catalog import build_catalog
 from executor.mouse import MouseController, create_mouse, main_screen_size
@@ -48,6 +57,91 @@ def handle_hud_click(assistant: VoiceAssistant, button: str) -> None:
         assistant.respond(button == "ya", ConfirmSource.BUTTON)
     else:
         log.warning("Tombol HUD tidak dikenal: %s", button)
+
+
+def handle_bridge_command(
+    cmd: BridgeCommand,
+    assistant: VoiceAssistant,
+    cursor_actions: Mapping[str, Callable[[], None]],
+    reply: Callable[[int, BridgeMessage], None],
+) -> None:
+    """Act on a validated UI request (main thread). UI answers count as `BUTTON` and are
+    bound to the confirmation id they were shown for; actions still go through the
+    executor and the safety gate."""
+
+    def fail(message: str) -> None:
+        reply(
+            cmd.client_id,
+            BridgeMessage(BridgeOutbound.ERROR, {"ref": cmd.msg_id, "message": message}),
+        )
+
+    kind = cmd.type
+    if kind is BridgeInbound.GATE_RESPOND:
+        if not assistant.respond(
+            bool(cmd.data["approved"]), ConfirmSource.BUTTON, int(cmd.data["id"])
+        ):
+            fail("Konfirmasi ini sudah tidak berlaku.")
+    elif kind is BridgeInbound.ASSISTANT_TEXT:
+        if assistant.has_pending():
+            fail("Jawab konfirmasi dulu lewat tombol YA atau BATAL.")
+        else:
+            assistant.submit_text(str(cmd.data["text"]), "teks")
+    elif kind is BridgeInbound.ASSISTANT_PTT:
+        assistant.toggle_recording()
+    elif kind is BridgeInbound.MACRO_RUN:
+        assistant.run_macro(str(cmd.data["name"]))
+    elif kind in _CURSOR_COMMANDS:
+        action = cursor_actions.get(_CURSOR_COMMANDS[kind])
+        if action is None:
+            fail("Kendali kursor belum siap.")
+        else:
+            action()
+    else:
+        fail(f"Perintah tidak didukung: {kind.value}")
+
+
+_CURSOR_COMMANDS: Mapping[BridgeInbound, str] = {
+    BridgeInbound.CONTROL_PAUSE: "pause",
+    BridgeInbound.CONTROL_RESUME: "resume",
+    BridgeInbound.CONTROL_RECALIBRATE: "recalibrate",
+}
+
+
+def effective_send_audio(cfg: Config) -> bool:
+    """True only if audio clips may actually leave the device (google provider, online)."""
+    return cfg.send_audio and cfg.llm_provider == "google" and not cfg.offline_mode
+
+
+def _start_bridge(
+    cfg: Config,
+    main_q: MainThreadQueue,
+    assistant: VoiceAssistant,
+    cursor_actions: Mapping[str, Callable[[], None]],
+) -> tuple[Bridge | None, BridgePublisher | None]:
+    """Start the loopback UI bridge; failure only disables the UI, never the app."""
+    if not cfg.bridge_enabled:
+        return None, None
+    holder: list[Bridge] = []
+
+    def on_command(cmd: BridgeCommand) -> None:  # bridge thread -> main thread
+        main_q.put(lambda: handle_bridge_command(cmd, assistant, cursor_actions, holder[0].send_to))
+
+    bridge = Bridge(BridgeSettings.from_config(cfg), on_command, assistant.executor.audit)
+    holder.append(bridge)
+    try:
+        bridge.start()
+    except BridgeError as exc:
+        log.warning("%s. UI Tauri tidak tersedia; HUD tetap jalan.", exc)
+        return None, None
+    publisher = BridgePublisher(
+        bridge,
+        telemetry_hz=cfg.bridge_telemetry_hz,
+        landmarks_hz=cfg.bridge_landmarks_hz,
+        face_stride=cfg.bridge_face_stride,
+        offline_mode=cfg.offline_mode,
+        send_audio=effective_send_audio(cfg),
+    )
+    return bridge, publisher
 
 
 def build_agent(
@@ -240,6 +334,7 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
     telemetry = Telemetry()
     hud = Hud(cfg.hud_width, screen, cfg.low_light_threshold, show_video=show_video)
     log.info("GESTRA berjalan. Lihat ke tengah layar untuk kalibrasi. Q/ESC untuk keluar.")
+    bridge, publisher = _start_bridge(cfg, main_q, assistant, cursor_actions)
 
     exit_code = 0
     try:
@@ -270,10 +365,11 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
             while not main_q.empty():
                 main_q.get_nowait()()
 
+            voice = assistant.status()
+            if publisher is not None:
+                publisher.update(time.monotonic(), status, voice, telemetry.snapshot, face, hand)
             with telemetry.stage("hud"):
-                key = hud.render(
-                    frame, face, hand, light, status, telemetry.snapshot(), assistant.status()
-                )
+                key = hud.render(frame, face, hand, light, status, telemetry.snapshot(), voice)
 
             for button in hud.pop_clicks():
                 handle_hud_click(assistant, button)
@@ -300,6 +396,8 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
     finally:
         for hotkey in hotkeys:
             hotkey.stop()
+        if bridge is not None:
+            bridge.stop()
         assistant.stop()
         controller.shutdown()
         camera.stop()
