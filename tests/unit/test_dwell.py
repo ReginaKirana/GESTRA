@@ -133,8 +133,9 @@ def test_controller_dwell_clicks_once_then_waits_for_movement() -> None:
     assert status.dwell_enabled and status.dwell_progress == 0.0  # latched after the click
     _drive(ctrl, 5033, 8000, yaw=10)
     assert clicks(backend) == 1  # no repeat in the same place
-    _drive(ctrl, 8033, 11000, yaw=-10)
+    status = _drive(ctrl, 8033, 11000, yaw=-10)
     assert clicks(backend) == 2  # moved out of the radius, dwelled again
+    assert status.dwell_clicks == 2  # display counter mirrors the real clicks
 
 
 def test_progress_is_reported_while_dwelling() -> None:

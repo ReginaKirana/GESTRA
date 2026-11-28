@@ -89,6 +89,11 @@ class Config:
 
     # HUD
     hud_width: int
+    dwell_overlay_enabled: bool
+    dwell_overlay_size_px: float
+    dwell_overlay_offset_x_px: float
+    dwell_overlay_offset_y_px: float
+    dwell_overlay_flash_ms: float
     hud_telemetry: str  # "ringkas" | "lengkap" (T toggles at runtime)
 
     # Voice (Milestone 2)
@@ -373,6 +378,39 @@ _SPECS: tuple[_Spec, ...] = (
         "GESTRA_FAILSAFE_MARGIN_PX", "failsafe_margin_px", _parse_int, "4", _between(1, 50), "1-50"
     ),
     _Spec("GESTRA_HUD_WIDTH", "hud_width", _parse_int, "640", _between(320, 1920), "320-1920"),
+    _Spec("GESTRA_DWELL_OVERLAY_ENABLED", "dwell_overlay_enabled", _parse_bool, "true"),
+    _Spec(
+        "GESTRA_DWELL_OVERLAY_SIZE_PX",
+        "dwell_overlay_size_px",
+        _parse_float,
+        "48",
+        _between(16, 200),
+        "16-200",
+    ),
+    _Spec(
+        "GESTRA_DWELL_OVERLAY_OFFSET_X_PX",
+        "dwell_overlay_offset_x_px",
+        _parse_float,
+        "30",
+        _between(-200, 200),
+        "-200..200",
+    ),
+    _Spec(
+        "GESTRA_DWELL_OVERLAY_OFFSET_Y_PX",
+        "dwell_overlay_offset_y_px",
+        _parse_float,
+        "30",
+        _between(-200, 200),
+        "-200..200",
+    ),
+    _Spec(
+        "GESTRA_DWELL_OVERLAY_FLASH_MS",
+        "dwell_overlay_flash_ms",
+        _parse_float,
+        "300",
+        _between(50, 2000),
+        "50-2000",
+    ),
     _Spec(
         "GESTRA_HUD_TELEMETRY",
         "hud_telemetry",

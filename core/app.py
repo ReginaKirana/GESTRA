@@ -27,6 +27,7 @@ from perception.camera import Camera, CameraError
 from perception.cursor import CursorMapper
 from perception.face import DoubleBlinkDetector, FaceTracker, ModelNotFoundError
 from perception.hand import GestureRecognizer, HandTracker
+from utils.cursor_overlay import CursorOverlay
 from utils.hud import Hud
 from utils.lighting import LowLightMonitor
 from utils.permissions import PermissionStatus, check_permissions
@@ -238,6 +239,7 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
     assistant.start(ptt_hint)
     lighting = LowLightMonitor.from_config(cfg)
     telemetry = Telemetry()
+    overlay = CursorOverlay.from_config(cfg) if mouse is not None else None
     hud = Hud(
         cfg.hud_width,
         screen,
@@ -276,10 +278,12 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
             while not main_q.empty():
                 main_q.get_nowait()()
 
+            voice = assistant.status()
+            if overlay is not None:
+                with telemetry.stage("overlay"):
+                    overlay.update(now_ms, status, voice.pending is not None)
             with telemetry.stage("hud"):
-                key = hud.render(
-                    frame, face, hand, light, status, telemetry.snapshot(), assistant.status()
-                )
+                key = hud.render(frame, face, hand, light, status, telemetry.snapshot(), voice)
 
             for button in hud.pop_clicks():
                 handle_hud_click(assistant, button)
@@ -313,6 +317,8 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
         camera.stop()
         face_tracker.close()
         hand_tracker.close()
+        if overlay is not None:
+            overlay.close()
         hud.close()
         print(telemetry.summary())
     return exit_code

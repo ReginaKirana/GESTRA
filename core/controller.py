@@ -62,6 +62,7 @@ class ControllerStatus:
     notification: str | None
     last_action: str
     dwell_progress: float = 0.0  # 0..1, shown as a filling ring on the HUD
+    dwell_clicks: int = 0  # dwell clicks so far (display only: the cursor ring flashes green)
     dwell_enabled: bool = False
     blink_click_enabled: bool = False
 
@@ -99,6 +100,7 @@ class Controller:
             DwellClicker(cfg.dwell_time_ms, cfg.dwell_radius_px) if cfg.dwell_enabled else None
         )
         self._was_pending = False
+        self._dwell_clicks = 0
 
     # ----------------------------------------------------------------- mode
     @property
@@ -232,6 +234,7 @@ class Controller:
             last_action=self.last_action,
             dwell_progress=self.dwell.progress(now_ms) if self.dwell is not None else 0.0,
             dwell_enabled=self.dwell is not None,
+            dwell_clicks=self._dwell_clicks,
             blink_click_enabled=self.cfg.blink_click_enabled,
         )
 
@@ -259,6 +262,7 @@ class Controller:
             return
         if dwell.update(self.cursor, now_ms):
             self._exec(MouseCommand(MouseAction.CLICK), "klik (dwell)", now_ms)
+            self._dwell_clicks += 1
 
     def _update_lighting(self, lighting: LightingStatus, now_ms: float) -> None:
         if lighting.is_low and not self.low_light:
