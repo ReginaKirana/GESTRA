@@ -114,7 +114,9 @@ def test_voice_during_pending_gate_is_never_routed(ctx, audit, tmp_files, fake_t
 
     t = threading.Thread(target=speak)
     t.start()
-    result = executor.execute(ActionRequest("trash_files", {"folder": "Unduhan", "pattern": "*.tmp"}))
+    result = executor.execute(
+        ActionRequest("trash_files", {"folder": "Unduhan", "pattern": "*.tmp"})
+    )
     t.join()
     assert result.status is ActionStatus.CANCELLED
     assert SpyRouter.calls == 0

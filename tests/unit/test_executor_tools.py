@@ -108,7 +108,9 @@ def test_trash_waits_for_gate_then_uses_send2trash(ctx, audit, home, fake_trash)
     _touch(dl, "a.tmp", "b.tmp", "keep.txt")
     executor, gate = make_executor(ctx, audit, timeout_s=3)
     t = approve_when_pending(gate)
-    result = executor.execute(ActionRequest("trash_files", {"folder": "Unduhan", "pattern": "*.tmp"}))
+    result = executor.execute(
+        ActionRequest("trash_files", {"folder": "Unduhan", "pattern": "*.tmp"})
+    )
     t.join()
     assert result.status is ActionStatus.DONE
     assert sorted(p.name for p in fake_trash.iterdir()) == ["a.tmp", "b.tmp"]

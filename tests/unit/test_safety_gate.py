@@ -9,7 +9,9 @@ from core.events import ConfirmSource
 from executor.safety_gate import SafetyGate
 
 
-def answer_later(gate: SafetyGate, approved: bool, source=ConfirmSource.KEYBOARD) -> threading.Thread:
+def answer_later(
+    gate: SafetyGate, approved: bool, source=ConfirmSource.KEYBOARD
+) -> threading.Thread:
     def worker() -> None:
         for _ in range(200):
             if gate.pending is not None:

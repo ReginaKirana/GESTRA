@@ -160,7 +160,9 @@ def test_offline_first_does_not_call_gemini() -> None:
 
 
 def test_unmatched_goes_to_gemini() -> None:
-    gemini = _client(None, FakeResponse([FakeCall("send_imessage", {"recipient": "Ibu", "text": "Telat"})]))
+    gemini = _client(
+        None, FakeResponse([FakeCall("send_imessage", {"recipient": "Ibu", "text": "Telat"})])
+    )
     plan = _router(gemini).route(CommandIntent("kirim pesan ke ibu bilang telat"))
     assert plan.origin == "gemini"
     assert plan.steps[0].tool == "send_imessage" and plan.steps[0].origin == "gemini"
