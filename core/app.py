@@ -22,6 +22,7 @@ from executor.mouse import MouseController, create_mouse, main_screen_size
 from executor.registry import ToolContext
 from executor.safety_gate import SafetyGate
 from executor.tool_executor import ToolExecutor
+from executor.tts import Speaker
 from perception.camera import Camera, CameraError
 from perception.cursor import CursorMapper
 from perception.face import DoubleBlinkDetector, FaceTracker, ModelNotFoundError
@@ -112,6 +113,7 @@ def _build_assistant(
             prompt=prompt,
         )
 
+    speaker = Speaker.from_config(cfg)
     assistant = VoiceAssistant(
         router=router,
         executor=executor,
@@ -120,12 +122,14 @@ def _build_assistant(
             cfg.audio_sample_rate,
             cfg.ptt_max_seconds,
             energy_threshold=cfg.vad_energy_threshold,
+            suppress=lambda: speaker.is_speaking,
         ),
         stt_loader=load_stt,
         send_audio=cfg.send_audio,
         sample_rate=cfg.audio_sample_rate,
         vad=EnergyVAD(cfg.audio_sample_rate, cfg.vad_energy_threshold, cfg.vad_min_speech_ms),
         auto_stop_silence_ms=cfg.vad_silence_ms,
+        speaker=speaker,
     )
 
     hint = "SPASI / klik BICARA di HUD"
@@ -142,9 +146,13 @@ def _build_assistant(
             )
     except ValueError as exc:
         log.warning("%s", exc)
-    mode = "OFFLINE" if cfg.offline_mode else "hybrid (offline + Gemini)"
+    mode = "OFFLINE" if cfg.offline_mode else "hybrid (offline + LLM)"
     audio_note = "teks + audio" if cfg.send_audio else "hanya teks"
-    log.info("Asisten suara: mode %s, data ke Gemini: %s", mode, audio_note)
+    if cfg.llm_provider == "openrouter":
+        audio_note = "hanya teks"
+    provider = "-" if cfg.offline_mode else f"{cfg.llm_provider} ({cfg.gemini_model})"
+    log.info("Asisten suara: mode %s, LLM: %s, data terkirim: %s", mode, provider, audio_note)
+    log.info("Umpan balik suara: %s", f"aktif ({cfg.tts_voice})" if cfg.tts_enabled else "mati")
     return assistant, hint
 
 

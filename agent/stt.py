@@ -161,8 +161,12 @@ class AudioRecorder:
         max_seconds: float,
         stream_factory: StreamFactory = _sounddevice_stream,
         energy_threshold: float = 0.01,
+        suppress: Callable[[], bool] | None = None,
     ) -> None:
         self.sample_rate = sample_rate
+        # While this returns True (GESTRA's own TTS is playing) audio is dropped, so the
+        # speaker output never reaches the VAD or STT (no feedback loop).
+        self.suppress = suppress
         self.energy_threshold = energy_threshold
         self._voiced = 0  # samples in blocks louder than the threshold
         self._trailing_silence = 0  # samples since the last loud block
@@ -201,6 +205,9 @@ class AudioRecorder:
         return self._trailing_silence * 1000.0 / self.sample_rate
 
     def _callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
+        if self.suppress is not None and self.suppress():
+            self.level = 0.0
+            return
         mono = np.asarray(indata, dtype=np.float32).reshape(-1)
         level = float(np.sqrt(np.mean(mono**2))) if mono.size else 0.0
         with self._lock:

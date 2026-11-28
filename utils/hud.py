@@ -202,6 +202,8 @@ def draw_assistant_panel(h: int, a: AssistantStatus) -> tuple[np.ndarray, list[B
         _text(panel, f"Merekam {a.recording_s:4.1f} s", (8, y), RED)
         bar = int(min(1.0, a.level * 8) * (PANEL_WIDTH - 120))
         cv2.rectangle(panel, (110, y - 10), (110 + bar, y - 2), RED, -1)
+    elif a.speaking:
+        _text(panel, "GESTRA berbicara... (klik untuk menyela)", (8, y), CYAN)
     else:
         _text(panel, f"Atau {a.ptt_hint}", (8, y), GREY)
     y += 24

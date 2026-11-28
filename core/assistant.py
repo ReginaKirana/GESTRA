@@ -18,12 +18,16 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from agent.gemini_client import FALLBACK_MESSAGE
 from agent.offline_matcher import interpret_confirmation
 from agent.router import Router
 from agent.stt import AudioRecorder, EnergyVAD, LocalSTT, MicrophoneError, encode_wav
 from core.events import ActionRequest, ActionStatus, CommandIntent, ConfirmSource, VoiceState
 from executor.safety_gate import PendingConfirmation, SafetyGate
 from executor.tool_executor import ToolExecutor
+from executor.tts import Speaker
+
+GATE_PROMPT = "Butuh konfirmasi, katakan ya atau batal."
 
 log = logging.getLogger(__name__)
 
@@ -52,6 +56,7 @@ class AssistantStatus:
     message: str = ""
     pending: PendingConfirmation | None = None
     pending_remaining_s: float = 0.0
+    speaking: bool = False
 
 
 def step_label(req: ActionRequest) -> str:
@@ -75,6 +80,7 @@ class VoiceAssistant:
         sample_rate: int = 16000,
         vad: EnergyVAD | None = None,
         auto_stop_silence_ms: float = 1200.0,
+        speaker: Speaker | None = None,
     ) -> None:
         self.router = router
         self.executor = executor
@@ -85,6 +91,7 @@ class VoiceAssistant:
         self.send_audio = send_audio
         self.sample_rate = sample_rate
         self.vad = vad
+        self.speaker = speaker
         self.auto_stop_silence_ms = auto_stop_silence_ms
         self._toggle_mode = False  # recording started by HUD button/SPASI (not held key)
         self._lock = threading.Lock()
@@ -115,6 +122,17 @@ class VoiceAssistant:
         self._intent_q.put(None)
         for t in self._threads:
             t.join(timeout=2.0)
+        if self.speaker is not None:
+            self.speaker.close()
+
+    # --------------------------------------------------------------- speech
+    def say(self, text: str, cut_detail: bool = False) -> None:
+        """Speak short feedback (non-blocking). Skipped while the user is recording."""
+        if self.speaker is None or not text:
+            return
+        if self.recorder is not None and self.recorder.recording:
+            return  # never talk over the user (the mic would drop their audio)
+        self.speaker.say(text, cut_detail)
 
     # --------------------------------------------------------------- status
     def _update(self, **changes: object) -> None:
@@ -127,6 +145,12 @@ class VoiceAssistant:
             if 0 <= index < len(steps):
                 steps[index] = replace(steps[index], status=status, message=message)
                 self._status = replace(self._status, steps=tuple(steps))
+        if status is ActionStatus.AWAITING_CONFIRMATION:
+            self.say(GATE_PROMPT)
+        elif status is ActionStatus.DONE:
+            self.say(message, cut_detail=True)
+        elif status in (ActionStatus.FAILED, ActionStatus.CANCELLED):
+            self.say(message)
 
     def status(self) -> AssistantStatus:
         """Thread-safe snapshot including live recording level and gate countdown."""
@@ -146,6 +170,7 @@ class VoiceAssistant:
             level=rec.level if rec is not None else 0.0,
             pending=pending,
             pending_remaining_s=pending.remaining_s(self.gate.clock()) if pending else 0.0,
+            speaking=self.speaker is not None and self.speaker.is_speaking,
         )
 
     # ------------------------------------------------------------- controls
@@ -162,6 +187,8 @@ class VoiceAssistant:
         if not self.ready:
             self._update(message="STT belum siap.")
             return
+        if self.speaker is not None:
+            self.speaker.stop()  # barge-in: the user talks, GESTRA stops talking
         try:
             self.recorder.start()
         except MicrophoneError as exc:
@@ -218,6 +245,7 @@ class VoiceAssistant:
             answer = interpret_confirmation(text)
             if answer is None:
                 self._update(message="Ucapkan 'ya' atau 'batal'.")
+                self.say("Katakan ya atau batal.")
             else:
                 self.gate.respond(answer, ConfirmSource.VOICE)
             return
@@ -278,6 +306,7 @@ class VoiceAssistant:
         self._update(origin=plan.origin, score=plan.score, steps=steps, message=plan.message)
         if not requests:
             self._update(state=VoiceState.IDLE)
+            self.say(plan.message or FALLBACK_MESSAGE)  # not understood / text reply
             return
         self._update(state=VoiceState.EXECUTING)
         results = self.executor.execute_plan(requests, on_step=self._set_step)
