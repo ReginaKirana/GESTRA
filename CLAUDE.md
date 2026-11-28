@@ -61,7 +61,11 @@ Aturan lapisan:
 4. **Anti Midas Touch.**
    - Kedipan dan gestur melewati state machine: `IDLE → CANDIDATE → CONFIRMED → COOLDOWN`.
    - Syarat konfirmasi: durasi minimum `GESTRA_GESTURE_HOLD_MS` dan cooldown `GESTRA_GESTURE_COOLDOWN_MS`.
-   - Kedipan alami (< `GESTRA_BLINK_MIN_MS`) diabaikan. Klik kedip butuh kedipan ganda dalam jendela `GESTRA_DOUBLE_BLINK_WINDOW_MS`.
+   - **Dwell Click adalah cara klik kepala-saja default** (`GESTRA_DWELL_ENABLED=true`, lihat ADR 003):
+     - Klik kiri terpicu sekali saat kursor bertahan dalam `GESTRA_DWELL_RADIUS_PX` (25 px) selama `GESTRA_DWELL_TIME_MS` (1000 ms).
+     - Setelah klik, dwell terkunci sampai kursor keluar radius. Dwell juga terkunci saat jeda kendali, drag/scroll/gestur, kalibrasi, wajah hilang, dan cahaya rendah.
+     - Dwell **wajib terkunci otomatis setiap kali dialog Safety Gate muncul**, agar kursor yang diam tidak bisa menyetujui aksi risky.
+   - Kedipan alami (< `GESTRA_BLINK_MIN_MS`) diabaikan. Klik kedip ganda (jendela `GESTRA_DOUBLE_BLINK_WINDOW_MS`) hanya opsi, mati secara default (`GESTRA_BLINK_CLICK_ENABLED=false`).
    - Tersedia "jeda kendali" (gestur atau perintah suara) yang membekukan kursor.
 5. **Fallback pencahayaan rendah.** Jika rata-rata luminans frame < `GESTRA_LOW_LIGHT_THRESHOLD` atau confidence landmark turun di bawah ambang selama > 1 detik:
    - Bekukan kursor.
