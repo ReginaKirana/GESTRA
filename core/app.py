@@ -238,7 +238,13 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
     assistant.start(ptt_hint)
     lighting = LowLightMonitor.from_config(cfg)
     telemetry = Telemetry()
-    hud = Hud(cfg.hud_width, screen, cfg.low_light_threshold, show_video=show_video)
+    hud = Hud(
+        cfg.hud_width,
+        screen,
+        cfg.low_light_threshold,
+        show_video=show_video,
+        telemetry_mode=cfg.hud_telemetry,
+    )
     log.info("GESTRA berjalan. Lihat ke tengah layar untuk kalibrasi. Q/ESC untuk keluar.")
 
     exit_code = 0
@@ -293,6 +299,8 @@ def run(cfg: Config, *, control: bool = True, show_video: bool = False) -> int:
                 controller.recalibrate(hud_now)
             elif key in (ord("v"), ord("V")):
                 hud.show_video = not hud.show_video
+            elif key in (ord("t"), ord("T")):
+                hud.toggle_telemetry()
             elif key in (ord("r"), ord("R")):
                 controller.resume_from_emergency(hud_now)
     except KeyboardInterrupt:

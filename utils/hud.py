@@ -293,6 +293,147 @@ def draw_dwell_ring(img: np.ndarray, center: tuple[int, int], progress: float) -
     cv2.ellipse(img, center, (11, 11), -90, 0, end, color, 3, cv2.LINE_AA)
 
 
+TELEMETRY_COMPACT = "ringkas"
+TELEMETRY_FULL = "lengkap"
+TELEMETRY_MODES = (TELEMETRY_COMPACT, TELEMETRY_FULL)
+KEY_HINT = "Q keluar  P jeda  C kalibrasi  V video  T telemetri  R lepas darurat"
+MINIMAP_WIDTH = 120
+LINE_HEIGHT = 18
+_BANNER_H = 24
+_STATUS_ROW_H = 24  # calibration / notification (always reserved: no window jumps)
+_HINT_H = 22
+_GESTURE_LINE = 8  # index of the "Gestur" line in the full telemetry
+Line = tuple[str, tuple[int, int, int]]
+
+
+def _dwell_text(status: ControllerStatus) -> str:
+    return f"dwell {status.dwell_progress * 100:3.0f}%" if status.dwell_enabled else "dwell mati"
+
+
+def telemetry_lines(
+    mode: str,
+    status: ControllerStatus,
+    snap: TelemetrySnapshot,
+    face: FaceObservation,
+    hand: HandObservation,
+    lighting: LightingStatus,
+    low_light_threshold: float,
+) -> list[Line]:
+    """Telemetry text rows: compact (FPS, latency, CPU, mode, dwell) or full."""
+    if mode == TELEMETRY_COMPACT:
+        return [
+            (
+                f"FPS {snap.fps:4.1f}   Latensi {_fmt_stage(snap, 'e2e')} ms (rata/p95)"
+                f"   CPU {snap.cpu_total:.1f}% total",
+                WHITE,
+            ),
+            (
+                f"Mode: {status.mode.value}   {_dwell_text(status).capitalize()}",
+                AMBER if status.dwell_progress > 0 else _MODE_COLOR[status.mode],
+            ),
+        ]
+    light_ok = not lighting.is_low
+    pose = face.pose
+    return [
+        (
+            f"FPS {snap.fps:5.1f}   CPU {snap.cpu_process:4.0f}% "
+            f"({snap.cpu_total:.1f}% total)",
+            WHITE,
+        ),
+        (f"Latensi frame->aksi (rata/p95): {_fmt_stage(snap, 'e2e')} ms", WHITE),
+        (
+            f" wajah {_fmt_stage(snap, 'face')}  tangan {_fmt_stage(snap, 'hand')}"
+            f"  ktrl {_fmt_stage(snap, 'control')}",
+            GREY,
+        ),
+        (f" tunggu kamera {_fmt_stage(snap, 'wait')}  hud {_fmt_stage(snap, 'hud')}", GREY),
+        (
+            f"Cahaya {lighting.luminance:5.1f} (ambang {low_light_threshold:.0f}) "
+            + ("OK" if light_ok else f"RENDAH: {lighting.reason}"),
+            GREEN if light_ok else RED,
+        ),
+        (
+            f"Wajah: {'ya' if face.detected else 'tidak'}"
+            + (f"  yaw {pose.yaw:+5.1f}  pitch {pose.pitch:+5.1f}" if pose else ""),
+            WHITE if face.detected else RED,
+        ),
+        (
+            f"Mata L{face.blink_left:.2f} R{face.blink_right:.2f} "
+            f"rata {(face.blink_left + face.blink_right) / 2:.2f}  Kedip: {status.blink_state}",
+            AMBER if face.eyes_closed else WHITE,
+        ),
+        (
+            f"Tangan: {'ya' if hand.detected else 'tidak'}"
+            + (f" ({hand.score:.2f} {hand.handedness})  raw: {hand.raw_gesture.value}"
+               if hand.detected else ""),
+            WHITE,
+        ),
+        (
+            f"Gestur: {status.gesture_state.value} {status.gesture_label.value}",
+            _STATE_COLOR[status.gesture_state],
+        ),
+        (
+            f"Drag: {'ya' if status.dragging else '-'}  Scroll: "
+            f"{'ya' if status.scrolling else '-'}",
+            WHITE,
+        ),
+        (f"Aksi terakhir: {status.last_action}", CYAN),
+        (
+            "Kursor: "
+            + (f"({status.cursor[0]:.0f}, {status.cursor[1]:.0f})" if status.cursor else "-")
+            + f"  {_dwell_text(status)}"
+            + ("" if status.blink_click_enabled else "  kedip-klik mati"),
+            AMBER if status.dwell_progress > 0 else WHITE,
+        ),
+    ]  # fmt: skip
+
+
+def strip_height(line_count: int) -> int:
+    """Height of the telemetry strip below the video for `line_count` text rows."""
+    return _BANNER_H + line_count * LINE_HEIGHT + 8 + _STATUS_ROW_H + _HINT_H
+
+
+def draw_telemetry_strip(
+    width: int,
+    mode: str,
+    status: ControllerStatus,
+    face: FaceObservation,
+    lines: list[Line],
+) -> np.ndarray:
+    """The strip under the video: mode banner, telemetry rows, status row, key hints."""
+    h = strip_height(len(lines))
+    strip = np.empty((h, width, 3), dtype=np.uint8)
+    strip[:] = (24, 14, 10)
+    cv2.line(strip, (0, 0), (width, 0), GREY, 1)
+    cv2.rectangle(strip, (0, 1), (width, _BANNER_H), (0, 0, 0), -1)
+    _text(strip, f"GESTRA M2  |  MODE: {status.mode.value}", (8, 17), _MODE_COLOR[status.mode], 0.5)
+    _text(strip, f"telemetri {mode} (T)", (width - 150, 17), GREY)
+
+    y0 = _BANNER_H + LINE_HEIGHT
+    for i, (line, color) in enumerate(lines):
+        _text(strip, line, (8, y0 + i * LINE_HEIGHT), color)
+
+    if mode == TELEMETRY_FULL and status.gesture_state is IntentState.CANDIDATE:
+        y = y0 + _GESTURE_LINE * LINE_HEIGHT + 4
+        cv2.rectangle(strip, (230, y - 10), (290, y - 2), GREY, 1)
+        cv2.rectangle(strip, (230, y - 10), (230 + int(60 * status.gesture_progress), y - 2),
+                      AMBER, -1)  # fmt: skip
+
+    row_y = h - _HINT_H - _STATUS_ROW_H
+    message = None
+    if status.calibrating and face.detected:
+        message = f"KALIBRASI: lihat ke tengah layar  {status.calibration_progress * 100:.0f}%"
+    elif status.notification:
+        message = status.notification
+    if message:
+        cv2.rectangle(strip, (0, row_y), (width, row_y + _STATUS_ROW_H), (0, 0, 0), -1)
+        _text(strip, message, (8, row_y + 17), AMBER, 0.45)
+
+    cv2.rectangle(strip, (0, h - _HINT_H), (width, h), (0, 0, 0), -1)
+    _text(strip, KEY_HINT, (8, h - 7), GREY)
+    return strip
+
+
 class Hud:
     """Renders the HUD and returns pressed keys; clicks are read with `pop_clicks`."""
 
@@ -302,14 +443,17 @@ class Hud:
         screen_size: tuple[int, int],
         low_light_threshold: float,
         show_video: bool = False,
+        telemetry_mode: str = "ringkas",
     ) -> None:
+        if telemetry_mode not in TELEMETRY_MODES:
+            raise ValueError(f"telemetry_mode harus salah satu {TELEMETRY_MODES}")
         self.width = width
+        self.telemetry_mode = telemetry_mode
         self.screen_size = screen_size
         self.low_light_threshold = low_light_threshold
         self.show_video = show_video
         self.clicks = ClickTargets()
-        cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
-        cv2.setMouseCallback(WINDOW, self.clicks.on_mouse)
+        self._window = False  # created on the first render (compose() needs no window)
 
     def pop_clicks(self) -> list[str]:
         """HUD buttons clicked since the last call ("ptt", "ya", "batal")."""
@@ -347,17 +491,61 @@ class Hud:
     def _draw_minimap(
         self, img: np.ndarray, cursor: tuple[float, float] | None, dwell: float = 0.0
     ) -> None:
+        """Small screen map in the bottom-right corner of the video (away from the face)."""
         h, w = img.shape[:2]
         sw, sh = self.screen_size
-        mw = 120
+        mw = MINIMAP_WIDTH
         mh = int(mw * sh / sw)
-        x0, y0 = w - mw - 10, h - mh - 34
+        x0, y0 = w - mw - 8, h - mh - 8
         cv2.rectangle(img, (x0, y0), (x0 + mw, y0 + mh), GREY, 1)
         if cursor is not None:
             cx = x0 + int(cursor[0] / sw * mw)
             cy = y0 + int(cursor[1] / sh * mh)
             cv2.circle(img, (cx, cy), 3, CYAN, -1, cv2.LINE_AA)
             draw_dwell_ring(img, (cx, cy), dwell)
+
+    def toggle_telemetry(self) -> str:
+        """T key: switch between compact and full telemetry; returns the new mode."""
+        self.telemetry_mode = (
+            TELEMETRY_FULL if self.telemetry_mode == TELEMETRY_COMPACT else TELEMETRY_COMPACT
+        )
+        return self.telemetry_mode
+
+    def compose(
+        self,
+        frame: CameraFrame,
+        face: FaceObservation,
+        hand: HandObservation,
+        lighting: LightingStatus,
+        status: ControllerStatus,
+        snap: TelemetrySnapshot,
+        assistant: AssistantStatus | None = None,
+    ) -> tuple[np.ndarray, list[Button]]:
+        """Build one HUD image (no window): video on top, telemetry strip below, panel right.
+
+        Nothing but landmarks, the cursor minimap, and (while the gate waits) the
+        confirmation dialog is drawn over the video, so the face stays visible.
+        """
+        video = self._canvas(frame)
+        self._draw_face(video, face)
+        self._draw_hand(video, hand)
+        self._draw_minimap(video, status.cursor, status.dwell_progress)
+
+        buttons: list[Button] = []
+        if assistant is not None and assistant.pending is not None:
+            buttons += draw_confirmation(video, assistant)  # same coords: video is at (0, 0)
+
+        lines = telemetry_lines(
+            self.telemetry_mode, status, snap, face, hand, lighting, self.low_light_threshold
+        )
+        strip = draw_telemetry_strip(video.shape[1], self.telemetry_mode, status, face, lines)
+        img = np.vstack([video, strip])
+
+        if assistant is not None:
+            panel, panel_buttons = draw_assistant_panel(img.shape[0], assistant)
+            buttons += [b.shifted(img.shape[1]) for b in panel_buttons]
+            img = np.hstack([img, panel])
+        return img, buttons
 
     def render(
         self,
@@ -370,111 +558,18 @@ class Hud:
         assistant: AssistantStatus | None = None,
     ) -> int:
         """Draw one HUD frame; returns the key code pressed (or -1)."""
-        img = self._canvas(frame)
-        self._draw_face(img, face)
-        self._draw_hand(img, hand)
-        h, w = img.shape[:2]
-
-        # Mode banner
-        mode_color = _MODE_COLOR[status.mode]
-        cv2.rectangle(img, (0, 0), (w, 24), (0, 0, 0), -1)
-        _text(img, f"GESTRA M2  |  MODE: {status.mode.value}", (8, 17), mode_color, 0.5)
-
-        # Telemetry panel
-        overlay = img.copy()
-        cv2.rectangle(overlay, (0, 26), (300, 26 + 18 * 12 + 6), (0, 0, 0), -1)
-        img[:] = cv2.addWeighted(overlay, 0.45, img, 0.55, 0)
-
-        light_ok = not lighting.is_low
-        pose = face.pose
-        lines: list[tuple[str, tuple[int, int, int]]] = [
-            (
-                f"FPS {snap.fps:5.1f}   CPU {snap.cpu_process:4.0f}% "
-                f"({snap.cpu_total:.1f}% total)",
-                WHITE,
-            ),
-            (f"Latensi frame->aksi (rata/p95): {_fmt_stage(snap, 'e2e')} ms", WHITE),
-            (
-                f" wajah {_fmt_stage(snap, 'face')}  tangan {_fmt_stage(snap, 'hand')}"
-                f"  ktrl {_fmt_stage(snap, 'control')}",
-                GREY,
-            ),
-            (f" tunggu kamera {_fmt_stage(snap, 'wait')}  hud {_fmt_stage(snap, 'hud')}", GREY),
-            (
-                f"Cahaya {lighting.luminance:5.1f} (ambang {self.low_light_threshold:.0f}) "
-                + ("OK" if light_ok else f"RENDAH: {lighting.reason}"),
-                GREEN if light_ok else RED,
-            ),
-            (
-                f"Wajah: {'ya' if face.detected else 'tidak'}"
-                + (f"  yaw {pose.yaw:+5.1f}  pitch {pose.pitch:+5.1f}" if pose else ""),
-                WHITE if face.detected else RED,
-            ),
-            (
-                f"Mata L{face.blink_left:.2f} R{face.blink_right:.2f} "
-                f"rata {(face.blink_left + face.blink_right) / 2:.2f}  Kedip: {status.blink_state}",
-                AMBER if face.eyes_closed else WHITE,
-            ),
-            (
-                f"Tangan: {'ya' if hand.detected else 'tidak'}"
-                + (f" ({hand.score:.2f} {hand.handedness})  raw: {hand.raw_gesture.value}"
-                   if hand.detected else ""),
-                WHITE,
-            ),
-            (
-                f"Gestur: {status.gesture_state.value} {status.gesture_label.value}",
-                _STATE_COLOR[status.gesture_state],
-            ),
-            (
-                f"Drag: {'ya' if status.dragging else '-'}  Scroll: "
-                f"{'ya' if status.scrolling else '-'}",
-                WHITE,
-            ),
-            (f"Aksi terakhir: {status.last_action}", CYAN),
-            (
-                "Kursor: "
-                + (f"({status.cursor[0]:.0f}, {status.cursor[1]:.0f})" if status.cursor else "-")
-                + (f"  dwell {status.dwell_progress * 100:3.0f}%" if status.dwell_enabled
-                   else "  dwell mati")
-                + ("" if status.blink_click_enabled else "  kedip-klik mati"),
-                AMBER if status.dwell_progress > 0 else WHITE,
-            ),
-        ]  # fmt: skip
-        for i, (line, color) in enumerate(lines):
-            _text(img, line, (8, 44 + i * 18), color)
-
-        # Gesture hold progress bar
-        if status.gesture_state is IntentState.CANDIDATE:
-            y = 44 + 8 * 18 + 4
-            cv2.rectangle(img, (230, y - 10), (290, y - 2), GREY, 1)
-            cv2.rectangle(img, (230, y - 10), (230 + int(60 * status.gesture_progress), y - 2),
-                          AMBER, -1)  # fmt: skip
-
-        if status.calibrating and face.detected:
-            msg = f"KALIBRASI: lihat ke tengah layar  {status.calibration_progress * 100:.0f}%"
-            _text(img, msg, (w // 2 - 170, h // 2), AMBER, 0.55)
-
-        self._draw_minimap(img, status.cursor, status.dwell_progress)
-
-        if status.notification:
-            cv2.rectangle(img, (0, h - 50), (w, h - 26), (0, 0, 0), -1)
-            _text(img, status.notification, (8, h - 33), AMBER, 0.45)
-        cv2.rectangle(img, (0, h - 22), (w, h), (0, 0, 0), -1)
-        _text(img, "Q keluar  P jeda  C kalibrasi  V video  R lepas darurat", (8, h - 7), GREY)
-
-        buttons: list[Button] = []
-        if assistant is not None:
-            if assistant.pending is not None:
-                buttons += draw_confirmation(img, assistant)
-            panel, panel_buttons = draw_assistant_panel(h, assistant)
-            buttons += [b.shifted(w) for b in panel_buttons]
-            img = np.hstack([img, panel])
+        img, buttons = self.compose(frame, face, hand, lighting, status, snap, assistant)
         self.clicks.set(buttons)
-
+        if not self._window:
+            cv2.namedWindow(WINDOW, cv2.WINDOW_AUTOSIZE)
+            cv2.setMouseCallback(WINDOW, self.clicks.on_mouse)
+            self._window = True
         cv2.imshow(WINDOW, img)
         return cv2.waitKey(1) & 0xFF
 
     def close(self) -> None:
         """Destroy the HUD window."""
+        if not self._window:
+            return
         cv2.destroyWindow(WINDOW)
         cv2.waitKey(1)

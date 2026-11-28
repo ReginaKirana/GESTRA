@@ -89,6 +89,7 @@ class Config:
 
     # HUD
     hud_width: int
+    hud_telemetry: str  # "ringkas" | "lengkap" (T toggles at runtime)
 
     # Voice (Milestone 2)
     ptt_key: str
@@ -372,6 +373,14 @@ _SPECS: tuple[_Spec, ...] = (
         "GESTRA_FAILSAFE_MARGIN_PX", "failsafe_margin_px", _parse_int, "4", _between(1, 50), "1-50"
     ),
     _Spec("GESTRA_HUD_WIDTH", "hud_width", _parse_int, "640", _between(320, 1920), "320-1920"),
+    _Spec(
+        "GESTRA_HUD_TELEMETRY",
+        "hud_telemetry",
+        lambda raw: raw.strip().lower(),
+        "ringkas",
+        lambda v: v in ("ringkas", "lengkap"),
+        "ringkas atau lengkap",
+    ),
     _Spec("GESTRA_PTT_KEY", "ptt_key", _parse_str, "f13", bool, "tidak boleh kosong"),
     _Spec(
         "GESTRA_AUDIO_SAMPLE_RATE",
