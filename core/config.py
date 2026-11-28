@@ -16,8 +16,9 @@ from dotenv import dotenv_values
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_ENV_FILE = PROJECT_ROOT / ".env"
-_PREFIXES = ("GESTRA_", "GEMINI_")
-_SECRET_KEYS = frozenset({"GEMINI_API_KEY"})
+_PREFIXES = ("GESTRA_", "GEMINI_", "LLM_", "OPENROUTER_")
+_SECRET_KEYS = frozenset({"GEMINI_API_KEY", "OPENROUTER_API_KEY"})
+LLM_PROVIDERS = ("openrouter", "google")
 
 
 class ConfigError(ValueError):
@@ -28,9 +29,13 @@ class ConfigError(ValueError):
 class Config:
     """Immutable, validated application configuration."""
 
-    # Gemini (used from Milestone 2). The key is never part of repr/logs.
+    # LLM agent (Milestone 2). Keys are never part of repr/logs.
+    # `llm_provider` is resolved: "openrouter" or "google" (see `_resolve_provider`).
+    llm_provider: str
     gemini_api_key: str = field(repr=False)
-    gemini_model: str
+    openrouter_api_key: str = field(repr=False)
+    openrouter_base_url: str
+    gemini_model: str  # for OpenRouter always "<vendor>/<model>", e.g. google/gemini-2.5-flash
     gemini_timeout_s: float
     gemini_max_retries: int
 
@@ -67,6 +72,10 @@ class Config:
     blink_threshold: float
     blink_min_ms: float
     double_blink_window_ms: float
+    blink_click_enabled: bool
+    dwell_enabled: bool
+    dwell_time_ms: float
+    dwell_radius_px: float
     pinch_threshold: float
     gesture_hold_ms: float
     gesture_cooldown_ms: float
@@ -87,12 +96,37 @@ class Config:
     language: str
     offline_match_threshold: float
 
-    # Safety gate (Milestone 2)
+    # Local STT (Milestone 2)
+    stt_model: str
+    stt_model_dir: Path
+    stt_compute_type: str
+    stt_beam_size: int
+    ptt_max_seconds: float
+
+    # Voice activity detection (Milestone 2)
+    vad_energy_threshold: float
+    vad_min_speech_ms: float
+    vad_silence_ms: float
+
+    # Safety gate & executor (Milestone 2)
     confirm_timeout_s: float
+    max_files_per_action: int
+    dnd_on_shortcut: str
+    dnd_off_shortcut: str
+
+    # Text-to-speech feedback (macOS `say`, local)
+    tts_enabled: bool
+    tts_voice: str
+    tts_rate: int
 
     # Bridge (Milestone 3)
     ws_host: str
     ws_port: int
+
+    @property
+    def llm_api_key(self) -> str:
+        """API key of the selected provider ("" if missing)."""
+        return self.openrouter_api_key if self.llm_provider == "openrouter" else self.gemini_api_key
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +192,24 @@ def _non_negative(v: float) -> bool:
 
 
 _SPECS: tuple[_Spec, ...] = (
+    _Spec(
+        "LLM_PROVIDER",
+        "llm_provider",
+        lambda s: s.strip().lower(),
+        "auto",
+        lambda v: v in {"auto", *LLM_PROVIDERS},
+        "auto/openrouter/google",
+    ),
     _Spec("GEMINI_API_KEY", "gemini_api_key", _parse_str, ""),
+    _Spec("OPENROUTER_API_KEY", "openrouter_api_key", _parse_str, ""),
+    _Spec(
+        "OPENROUTER_BASE_URL",
+        "openrouter_base_url",
+        lambda s: s.strip().rstrip("/"),
+        "https://openrouter.ai/api/v1",
+        lambda v: v.startswith("https://"),
+        "URL https://",
+    ),
     _Spec("GEMINI_MODEL", "gemini_model", _parse_str, ""),
     _Spec("GEMINI_TIMEOUT_S", "gemini_timeout_s", _parse_float, "15", _positive, "> 0"),
     _Spec("GEMINI_MAX_RETRIES", "gemini_max_retries", _parse_int, "2", _between(0, 10), "0-10"),
@@ -269,6 +320,19 @@ _SPECS: tuple[_Spec, ...] = (
         _positive,
         "> 0",
     ),
+    _Spec("GESTRA_BLINK_CLICK_ENABLED", "blink_click_enabled", _parse_bool, "false"),
+    _Spec("GESTRA_DWELL_ENABLED", "dwell_enabled", _parse_bool, "true"),
+    _Spec(
+        "GESTRA_DWELL_TIME_MS",
+        "dwell_time_ms",
+        _parse_float,
+        "1000",
+        _between(200, 5000),
+        "200-5000",
+    ),
+    _Spec(
+        "GESTRA_DWELL_RADIUS_PX", "dwell_radius_px", _parse_float, "25", _between(3, 200), "3-200"
+    ),
     _Spec(
         "GESTRA_PINCH_THRESHOLD",
         "pinch_threshold",
@@ -328,6 +392,64 @@ _SPECS: tuple[_Spec, ...] = (
     ),
     _Spec("GESTRA_CONFIRM_TIMEOUT_S", "confirm_timeout_s", _parse_float, "10", _positive, "> 0"),
     _Spec(
+        "GESTRA_STT_MODEL",
+        "stt_model",
+        lambda s: s.strip().lower(),
+        "small",
+        lambda v: v in {"tiny", "base", "small", "medium"},
+        "tiny/base/small/medium",
+    ),
+    _Spec("GESTRA_STT_MODEL_DIR", "stt_model_dir", _parse_path, "models/stt"),
+    _Spec(
+        "GESTRA_STT_COMPUTE_TYPE",
+        "stt_compute_type",
+        lambda s: s.strip().lower(),
+        "int8",
+        lambda v: v in {"int8", "int8_float32", "float32"},
+        "int8/int8_float32/float32",
+    ),
+    _Spec("GESTRA_STT_BEAM_SIZE", "stt_beam_size", _parse_int, "1", _between(1, 10), "1-10"),
+    _Spec("GESTRA_PTT_MAX_SECONDS", "ptt_max_seconds", _parse_float, "10", _between(1, 60), "1-60"),
+    _Spec(
+        "GESTRA_VAD_ENERGY_THRESHOLD",
+        "vad_energy_threshold",
+        _parse_float,
+        "0.01",
+        lambda v: 0 < v < 1,
+        "> 0 dan < 1",
+    ),
+    _Spec(
+        "GESTRA_VAD_MIN_SPEECH_MS", "vad_min_speech_ms", _parse_float, "200", _non_negative, ">= 0"
+    ),
+    _Spec("GESTRA_VAD_SILENCE_MS", "vad_silence_ms", _parse_float, "1200", _positive, "> 0"),
+    _Spec(
+        "GESTRA_MAX_FILES_PER_ACTION",
+        "max_files_per_action",
+        _parse_int,
+        "200",
+        _between(1, 10000),
+        "1-10000",
+    ),
+    _Spec(
+        "GESTRA_DND_ON_SHORTCUT",
+        "dnd_on_shortcut",
+        _parse_str,
+        "GESTRA Fokus Nyala",
+        bool,
+        "tidak boleh kosong",
+    ),
+    _Spec(
+        "GESTRA_DND_OFF_SHORTCUT",
+        "dnd_off_shortcut",
+        _parse_str,
+        "GESTRA Fokus Mati",
+        bool,
+        "tidak boleh kosong",
+    ),
+    _Spec("GESTRA_TTS_ENABLED", "tts_enabled", _parse_bool, "true"),
+    _Spec("GESTRA_TTS_VOICE", "tts_voice", _parse_str, "Damayanti", bool, "tidak boleh kosong"),
+    _Spec("GESTRA_TTS_RATE", "tts_rate", _parse_int, "185", _between(90, 360), "90-360"),
+    _Spec(
         "GESTRA_WS_HOST",
         "ws_host",
         _parse_str,
@@ -377,4 +499,37 @@ def load_config(
 
     if errors:
         raise ConfigError("Konfigurasi .env tidak valid:\n  - " + "\n  - ".join(errors))
+    _resolve_provider(values)
     return Config(**values)
+
+
+def _resolve_provider(values: dict[str, Any]) -> None:
+    """Resolve LLM_PROVIDER=auto and normalise keys/model for the chosen provider.
+
+    auto -> "google" only for a Google AI key ("AIza...") without an OpenRouter key;
+    otherwise OpenRouter (the default). An OpenRouter key ("sk-or-...") placed in
+    GEMINI_API_KEY is used as OPENROUTER_API_KEY. For OpenRouter a bare model name
+    ("gemini-2.5-flash") gets the "google/" vendor prefix.
+    """
+    gemini_key: str = values["gemini_api_key"]
+    if gemini_key.startswith("sk-or-") and not values["openrouter_api_key"]:
+        values["openrouter_api_key"] = gemini_key
+        values["gemini_api_key"] = ""
+    if values["llm_provider"] == "auto":
+        google_only = (
+            values["gemini_api_key"].startswith("AIza") and not values["openrouter_api_key"]
+        )
+        values["llm_provider"] = "google" if google_only else "openrouter"
+    model: str = values["gemini_model"]
+    if values["llm_provider"] == "openrouter" and model and "/" not in model:
+        values["gemini_model"] = f"google/{model}"
+
+
+def stt_model_path(cfg: Config) -> Path:
+    """Local directory of the faster-whisper model selected by `GESTRA_STT_MODEL`."""
+    return cfg.stt_model_dir / f"faster-whisper-{cfg.stt_model}"
+
+
+def whisper_language(cfg: Config) -> str:
+    """Whisper language code from `GESTRA_LANGUAGE` (e.g. 'id-ID' -> 'id')."""
+    return cfg.language.split("-")[0].lower()

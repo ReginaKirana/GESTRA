@@ -19,7 +19,8 @@ from core.state_machine import IntentState, IntentStateMachine, Transition
 from perception.face import require_model
 
 WRIST = 0
-THUMB_IP, THUMB_TIP = 3, 4
+THUMB_MCP, THUMB_IP, THUMB_TIP = 2, 3, 4
+MIDDLE_MCP = 9
 INDEX_MCP = 5
 # (mcp, pip, tip) per long finger
 FINGERS: dict[str, tuple[int, int, int]] = {
@@ -35,6 +36,7 @@ _EXTENDED_RATIO = 1.1  # |wrist->tip| > ratio * |wrist->pip|
 _THUMB_EXTENDED_RATIO = 1.2  # |tip->index_mcp| > ratio * |ip->index_mcp|
 _PINCH_INDEX_REACH = 1.3  # index tip must be away from the palm to count as a pinch
 _PINCH_RELEASE_FACTOR = 1.5  # hysteresis: pinch releases at threshold * factor
+_THUMB_UP_RISE = 0.5  # thumb tip above index MCP by >= 0.5 * palm length
 
 
 def _dist(a: np.ndarray, b: np.ndarray) -> float:
@@ -77,6 +79,14 @@ class GestureClassifier:
         if ext["index"] and ext["middle"] and not ext["ring"] and not ext["pinky"]:
             return GestureType.TWO_FINGER
         if not any(ext.values()):
+            palm = _dist(wrist, pts[MIDDLE_MCP])
+            thumb_up = (
+                thumb_ext
+                and pts[THUMB_TIP][1] < pts[THUMB_IP][1] < pts[THUMB_MCP][1]
+                and pts[INDEX_MCP][1] - pts[THUMB_TIP][1] > _THUMB_UP_RISE * palm
+            )
+            if thumb_up:
+                return GestureType.THUMBS_UP
             return GestureType.FIST
         if all(ext.values()) and thumb_ext:
             return GestureType.OPEN_PALM

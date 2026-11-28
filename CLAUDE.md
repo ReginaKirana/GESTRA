@@ -10,10 +10,13 @@ Bahasa kode: Inggris. Bahasa UI, pesan pengguna, dan perintah suara: Bahasa Indo
 
 - **Tanpa perangkat keras tambahan.** Hanya webcam dan mikrofon bawaan laptop.
 - **Video dan audio mentah 100% diproses on-device.** Frame kamera tidak pernah ditulis ke disk, dicatat di log, atau dikirim ke jaringan.
-- **Jaringan hanya dipakai saat push-to-talk aktif:**
-  - Default (`GESTRA_SEND_AUDIO=false`): hanya **teks** perintah hasil transkripsi lokal yang dikirim ke Gemini API.
-  - Opsional (`GESTRA_SEND_AUDIO=true`): klip audio push-to-talk boleh dikirim. Opsi ini wajib ditampilkan jelas di UI pengaturan dan mati secara default.
-  - Konteks untuk agent (nama file, judul jendela) dikirim seminimal mungkin dan wajib tercatat di log audit lokal.
+- **Jaringan hanya dipakai saat push-to-talk aktif**, dan hanya untuk perintah yang tidak dikenali matcher offline:
+  - Penyedia LLM dipilih lewat `LLM_PROVIDER`: `openrouter` (default, `OPENROUTER_API_KEY`) atau `google` (Google AI Studio, `GEMINI_API_KEY`). Nilai `auto` mendeteksi dari awalan key (`sk-or-` → OpenRouter, `AIza` → Google).
+  - Default (`GESTRA_SEND_AUDIO=false`): hanya **teks** perintah hasil transkripsi lokal yang dikirim ke penyedia LLM. Audio mentah tidak pernah keluar dari perangkat.
+  - Opsional (`GESTRA_SEND_AUDIO=true`): klip audio push-to-talk boleh dikirim, **hanya** ke provider `google`. Untuk `openrouter` opsi ini diabaikan dan yang dikirim tetap teks saja. Opsi ini wajib ditampilkan jelas di UI pengaturan dan mati secara default.
+  - Dengan OpenRouter, teks perintah melewati OpenRouter sebelum sampai ke penyedia model. Pihak perantara ini wajib disebut di dokumentasi privasi dan di panel privasi UI (Milestone 3).
+  - Setiap pengiriman (tujuan, model, teks, jumlah byte audio) dan setiap kegagalan (status HTTP) wajib tercatat di log audit lokal **sebelum** request dikirim. Konteks untuk agent (nama file, judul jendela) dikirim seminimal mungkin.
+- **Umpan balik suara (TTS)** memakai perintah macOS `say` secara lokal, tanpa jaringan. Selama GESTRA berbicara, audio mikrofon dibuang agar suaranya sendiri tidak ikut tertranskripsi.
 - **Mode offline** (`GESTRA_OFFLINE_MODE=true`): tidak ada panggilan jaringan sama sekali. Kursor kepala, gestur, dan matcher perintah offline tetap jalan.
 - Jangan pernah menulis `GEMINI_API_KEY` atau isi `.env` ke log, test fixture, atau commit.
 
@@ -26,18 +29,25 @@ Webcam ───────▶  Face Landmarker (478 titik,  ───▶  Head
           ───▶   Hand Landmarker (21 titik)   ───▶  Gesture classifier + debouncer      PyAutoGUI hanya sebagai fallback
                  OpenCV (capture, preprocess)
                  One Euro Filter (smoothing)
-Mikrofon (PTT) ▶ VAD + STT lokal              ───▶  Hybrid router:                ───▶  Tool executor (app, file, web, sistem)
-                                                     1) Offline command matcher         └─ Safety Confirmation Gate
-                                                     2) Gemini function calling          └─ send2trash, audit log, undo
-                                                        (`google-genai`, model dari .env)
+Mikrofon (PTT) ▶ VAD + STT lokal              ───▶  Hybrid router:                ───▶  Tool executor (app, file, web, sistem, makro)
+                 (faster-whisper, on-device)        1) Offline command matcher         └─ Safety Confirmation Gate
+                                                     2) LLM function calling             └─ send2trash, audit log, undo
+                                                        (OpenRouter / Google AI Studio,  └─ TTS lokal (`say`)
+                                                         model dari .env)
 ```
 
 Aturan lapisan:
 - Lapisan hanya boleh memanggil lapisan di sebelah kanannya. `executor/` tidak boleh mengimpor `perception/`.
 - Komunikasi antar-lapisan lewat dataclass bertipe di `core/events.py` (mis. `HeadPose`, `GestureEvent`, `CommandIntent`, `ActionRequest`).
-- **Hybrid router:** perintah yang cocok dengan matcher offline (≥ ambang `GESTRA_OFFLINE_MATCH_THRESHOLD`) dieksekusi tanpa jaringan. Perintah lain diteruskan ke Gemini, kecuali mode offline aktif.
-- **Gemini:** gunakan SDK `google-genai` (`from google import genai`), function calling dengan deklarasi tool eksplisit. Nama model selalu dibaca dari `GEMINI_MODEL`, jangan di-hardcode. Pasang timeout, retry dengan backoff, dan fallback ke pesan "perintah belum dipahami".
-- **Tool executor:** setiap tool punya skema argumen, kategori izin (`app`, `file`, `web`, `system`, `message`), dan flag `risky`.
+- **Hybrid router:** perintah yang cocok dengan matcher offline (≥ ambang `GESTRA_OFFLINE_MATCH_THRESHOLD`) dieksekusi tanpa jaringan. Perintah lain diteruskan ke penyedia LLM, kecuali mode offline aktif.
+- **LLM multi-provider** (`agent/gemini_client.py`, lihat `docs/decisions/002-multi-provider-llm.md`):
+  - `openrouter`: endpoint OpenAI-compatible `{OPENROUTER_BASE_URL}/chat/completions` dengan `tools`, dikirim memakai `urllib` standar (tanpa dependensi HTTP tambahan).
+  - `google`: SDK `google-genai` (`from google import genai`).
+  - Kedua provider memakai deklarasi tool eksplisit yang sama dari katalog executor. Nama model selalu dibaca dari `GEMINI_MODEL`, jangan di-hardcode (untuk OpenRouter berformat `vendor/model`, mis. `google/gemini-2.5-flash`).
+  - Wajib ada timeout, retry dengan backoff (hanya untuk 408/429/5xx dan galat jaringan), pencatatan status HTTP dan pesan error asli ke `log.warning` dengan API key disamarkan, serta fallback ke pesan "perintah belum dipahami".
+  - Saat `GESTRA_OFFLINE_MODE=true`, client dan request tidak boleh dibuat sama sekali, untuk provider mana pun.
+  - Output tool call dari provider mana pun hanya berupa **permintaan**: tetap divalidasi executor dan berhenti di Safety Gate jika risky.
+- **Tool executor:** setiap tool punya skema argumen, kategori izin (`app`, `file`, `web`, `system`, `message`, `macro`), dan flag `risky`. Langkah makro didefinisikan tetap di `executor/macros.py`. LLM hanya boleh memilih nama makro, dan setiap langkahnya dinilai serta di-gate sendiri-sendiri.
 
 ## 3. Aturan Keselamatan & UX Kritis
 

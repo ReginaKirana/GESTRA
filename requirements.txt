@@ -16,6 +16,11 @@ send2trash>=1.8.3
 # Agent
 google-genai>=1.0
 python-dotenv>=1.0
+# STT lokal: faster-whisper (CTranslate2, CPU int8) + VAD Silero bawaan.
+# Lihat docs/decisions/001-local-stt.md.
+faster-whisper>=1.1,<2
+# Dipakai scripts/download_models.sh untuk mengunduh model STT (sekali, bukan saat runtime).
+huggingface_hub>=0.23
 
 # Audio, telemetry, bridge
 sounddevice>=0.4.6
