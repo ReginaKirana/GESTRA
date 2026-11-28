@@ -98,3 +98,22 @@ def test_cancel_unblocks() -> None:
 def test_invalid_timeout() -> None:
     with pytest.raises(ValueError):
         SafetyGate(0)
+
+
+def test_confirmation_id_must_match_pending() -> None:
+    """UI answers are bound to the confirmation they were shown for."""
+    gate = SafetyGate(timeout_s=2)
+    result: list = []
+    t = threading.Thread(target=lambda: result.append(gate.confirm("trash_files", "Hapus")))
+    t.start()
+    for _ in range(200):
+        if gate.pending is not None:
+            break
+        time.sleep(0.005)
+    pending = gate.pending
+    assert pending is not None
+    assert not gate.respond(True, ConfirmSource.BUTTON, confirmation_id=pending.id + 1)
+    assert gate.pending is not None
+    assert gate.respond(False, ConfirmSource.BUTTON, confirmation_id=pending.id)
+    t.join(timeout=2)
+    assert result[0].approved is False and result[0].source is ConfirmSource.BUTTON

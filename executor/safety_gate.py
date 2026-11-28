@@ -89,12 +89,20 @@ class SafetyGate:
                 self._pending = None
                 self._cond.notify_all()
 
-    def respond(self, approved: bool, source: ConfirmSource) -> bool:
-        """Answer the pending confirmation from a user channel; False if nothing pending."""
+    def respond(
+        self, approved: bool, source: ConfirmSource, confirmation_id: int | None = None
+    ) -> bool:
+        """Answer the pending confirmation from a user channel; False if nothing pending.
+
+        With `confirmation_id` (UI bridge) the answer only applies to that exact
+        confirmation, so a late click can never approve a newer, different action.
+        """
         if not isinstance(source, ConfirmSource):
             raise TypeError("source must be a ConfirmSource (user channel)")
         with self._cond:
             if self._pending is None or self._decision is not None:
+                return False
+            if confirmation_id is not None and confirmation_id != self._pending.id:
                 return False
             self._decision = GateDecision(bool(approved), "ya" if approved else "batal", source)
             self._cond.notify_all()
