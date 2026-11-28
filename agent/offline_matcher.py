@@ -130,6 +130,28 @@ def normalize(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+_CLAUSE = re.compile(r"[,.;!?]+")
+
+
+def collapse_repeats(text: str) -> str:
+    """Normalise, strip fillers per clause, and drop identical repeated phrases.
+
+    'Buka safari, buka safari.' -> 'buka safari'; 'buka safari buka safari' ->
+    'buka safari'. Only whole phrases are collapsed (consecutive identical clauses, or an
+    utterance that is one phrase said k times), so a query like 'cari bora bora' is kept.
+    """
+    kept: list[str] = []
+    for clause in (strip_fillers(normalize(c)) for c in _CLAUSE.split(text)):
+        if clause and (not kept or clause != kept[-1]):
+            kept.append(clause)
+    words = " ".join(kept).split()
+    n = len(words)
+    for size in range(1, n // 2 + 1):
+        if n % size == 0 and words == words[:size] * (n // size):
+            return " ".join(words[:size])
+    return " ".join(words)
+
+
 _LEADING_FILLERS = {"tolong", "coba", "hai", "halo", "gestra", "bisa", "bisakah", "please", "mohon"}
 _TRAILING_FILLERS = {"ya", "yah", "dong", "deh", "sih", "please", "kah", "sekarang ya"}
 
@@ -394,7 +416,7 @@ class OfflineMatcher:
 
     def match(self, text: str) -> MatchResult | None:
         """Best match for `text`, or None if nothing plausible."""
-        norm = strip_fillers(normalize(text))
+        norm = strip_fillers(collapse_repeats(text))
         if not norm:
             return None
         words = norm.split()

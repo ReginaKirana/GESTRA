@@ -5,6 +5,7 @@ import pytest
 from agent.offline_matcher import (
     COMMANDS,
     OfflineMatcher,
+    collapse_repeats,
     interpret_confirmation,
     normalize,
     parse_number,
@@ -153,3 +154,48 @@ def test_normalize() -> None:
 )  # fmt: skip
 def test_interpret_confirmation(text: str, answer: bool | None) -> None:
     assert interpret_confirmation(text) is answer
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Buka safari, buka safari.", "buka safari"),
+        ("buka safari buka safari", "buka safari"),
+        ("Naikkan volume. Naikkan volume. Naikkan volume!", "naikkan volume"),
+        ("salin salin", "salin"),
+        ("cari bora bora", "cari bora bora"),  # partial repeats inside a phrase stay
+        ("buka safari, tutup safari", "buka safari tutup safari"),
+        ("Atur volume ke 50%.", "atur volume ke 50 persen"),
+        ("", ""),
+    ],
+)
+def test_collapse_repeats(text: str, expected: str) -> None:
+    assert collapse_repeats(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "tool", "args"),
+    [
+        ("Buka safari, buka safari.", "open_app", {"name": "Safari"}),
+        ("tolong buka safari, buka safari ya", "open_app", {"name": "Safari"}),
+        ("Mode kuliah. Mode kuliah.", "run_macro", {"name": "mode_kuliah"}),
+    ],
+)
+def test_repeated_phrases_match_offline(matcher: OfflineMatcher, text, tool, args) -> None:
+    result = matcher.match(text)
+    assert result is not None and result.score >= THRESHOLD
+    assert result.actions[0] == (tool, args)
+
+
+def test_repeated_command_never_reaches_gemini() -> None:
+    from agent.router import Router
+    from core.events import CommandIntent
+
+    class NoGemini:
+        def plan(self, *a, **k):
+            raise AssertionError("must stay offline")
+
+    plan = Router(OfflineMatcher(), NoGemini(), THRESHOLD, False).route(  # type: ignore[arg-type]
+        CommandIntent("Buka safari, buka safari.")
+    )
+    assert plan.origin == "offline" and [s.tool for s in plan.steps] == ["open_app"]
