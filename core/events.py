@@ -227,3 +227,63 @@ class ConfirmSource(StrEnum):
     GESTURE = "gestur"
     KEYBOARD = "keyboard"
     BUTTON = "tombol"
+
+
+# ---------------------------------------------------------------------------
+# Milestone 3: WebSocket bridge protocol (Python <-> Tauri UI)
+# ---------------------------------------------------------------------------
+
+BRIDGE_PROTOCOL_VERSION = 1
+
+
+class BridgeOutbound(StrEnum):
+    """Message types sent from GESTRA to the UI. Payloads never contain frames or audio."""
+
+    HELLO = "hello"  # after successful auth
+    ACK = "ack"  # an inbound request was accepted (validated and queued)
+    ERROR = "error"
+    PONG = "pong"
+    STATUS = "status"  # control mode, voice/agent state, plan steps, pending confirmation
+    TELEMETRY = "telemetry"  # FPS, stage latency, CPU
+    LANDMARKS = "landmarks"  # normalized face/hand points only (camera preview)
+    GATE_PENDING = "gate.pending"  # a new safety confirmation is waiting
+    GATE_RESOLVED = "gate.resolved"  # it was answered, timed out, or cancelled
+
+
+class BridgeInbound(StrEnum):
+    """Requests the UI may send. Each has a strict schema (see `core/protocol.py`)."""
+
+    AUTH = "auth"
+    PING = "ping"
+    GATE_RESPOND = "gate.respond"
+    CONTROL_PAUSE = "control.pause"
+    CONTROL_RESUME = "control.resume"
+    CONTROL_RECALIBRATE = "control.recalibrate"
+    ASSISTANT_PTT = "assistant.ptt"
+    ASSISTANT_TEXT = "assistant.text"
+    MACRO_RUN = "macro.run"
+
+
+@dataclass(frozen=True, slots=True)
+class BridgeMessage:
+    """Versioned JSON envelope `{"v", "type", "id", "ts", "data"}`."""
+
+    type: str
+    data: Mapping[str, Any] = field(default_factory=dict)
+    id: str = ""
+    ts: float = 0.0  # unix seconds; set on send when 0
+    v: int = BRIDGE_PROTOCOL_VERSION
+
+
+@dataclass(frozen=True, slots=True)
+class BridgeCommand:
+    """A validated UI request handed to the main thread.
+
+    Like `ActionRequest` it has NO `risky`/`confirmed` field: UI requests go through the
+    same executor and safety gate as voice commands.
+    """
+
+    type: BridgeInbound
+    data: Mapping[str, Any]
+    client_id: int
+    msg_id: str

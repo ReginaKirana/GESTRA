@@ -11,6 +11,9 @@ from typing import Any
 import pytest
 
 from core.config import Config, load_config
+from core.controller import ControllerStatus
+from core.events import ControlMode, GestureType
+from core.state_machine import IntentState
 from executor.audit import AuditLog
 from executor.catalog import build_catalog
 from executor.registry import ToolContext
@@ -146,3 +149,23 @@ def make_executor(
 ) -> tuple[ToolExecutor, SafetyGate]:
     gate = SafetyGate(timeout_s)
     return ToolExecutor(build_catalog(), gate, audit, ctx), gate
+
+
+def controller_status() -> ControllerStatus:
+    """A typical controller snapshot (cursor active, dwell 40%)."""
+    return ControllerStatus(
+        mode=ControlMode.ACTIVE,
+        cursor=(100.0, 200.0),
+        calibrating=False,
+        calibration_progress=1.0,
+        blink_state="IDLE",
+        gesture_state=IntentState.IDLE,
+        gesture_label=GestureType.NONE,
+        gesture_progress=0.0,
+        dragging=False,
+        scrolling=False,
+        notification=None,
+        last_action="",
+        dwell_progress=0.4,
+        dwell_enabled=True,
+    )

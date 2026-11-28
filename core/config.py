@@ -122,6 +122,12 @@ class Config:
     # Bridge (Milestone 3)
     ws_host: str
     ws_port: int
+    bridge_enabled: bool
+    bridge_origins: tuple[str, ...]
+    bridge_auth_timeout_ms: float
+    bridge_telemetry_hz: float
+    bridge_landmarks_hz: float
+    bridge_face_stride: int
 
     @property
     def llm_api_key(self) -> str:
@@ -162,6 +168,10 @@ def _parse_float(raw: str) -> float:
 
 def _parse_str(raw: str) -> str:
     return raw.strip()
+
+
+def _parse_csv(raw: str) -> tuple[str, ...]:
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
 def _parse_path(raw: str) -> Path:
@@ -458,6 +468,42 @@ _SPECS: tuple[_Spec, ...] = (
         "hanya alamat lokal (127.0.0.1/localhost/::1)",
     ),
     _Spec("GESTRA_WS_PORT", "ws_port", _parse_int, "8765", _between(1024, 65535), "1024-65535"),
+    _Spec("GESTRA_BRIDGE_ENABLED", "bridge_enabled", _parse_bool, "true"),
+    _Spec(
+        "GESTRA_BRIDGE_ORIGINS",
+        "bridge_origins",
+        _parse_csv,
+        "tauri://localhost,http://tauri.localhost,http://localhost:1420",
+        lambda v: bool(v) and all("*" not in o for o in v),
+        "daftar origin dipisah koma, tanpa wildcard",
+    ),
+    _Spec(
+        "GESTRA_BRIDGE_AUTH_TIMEOUT_MS",
+        "bridge_auth_timeout_ms",
+        _parse_float,
+        "3000",
+        _between(200, 30000),
+        "200-30000",
+    ),
+    _Spec(
+        "GESTRA_BRIDGE_TELEMETRY_HZ",
+        "bridge_telemetry_hz",
+        _parse_float,
+        "5",
+        _between(0.5, 30),
+        "0.5-30",
+    ),
+    _Spec(
+        "GESTRA_BRIDGE_LANDMARKS_HZ",
+        "bridge_landmarks_hz",
+        _parse_float,
+        "15",
+        _between(0, 30),
+        "0-30",
+    ),
+    _Spec(
+        "GESTRA_BRIDGE_FACE_STRIDE", "bridge_face_stride", _parse_int, "2", _between(1, 16), "1-16"
+    ),
 )
 
 

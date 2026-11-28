@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from core.config import PROJECT_ROOT, ConfigError, load_config
+from tests.conftest import make_config
 
 EXAMPLE = PROJECT_ROOT / ".env.example"
 
@@ -59,3 +60,26 @@ def test_api_key_never_in_repr() -> None:
     cfg = load_config(None, environ={"GEMINI_API_KEY": secret})
     assert cfg.gemini_api_key == secret
     assert secret not in repr(cfg)
+
+
+def test_bridge_defaults() -> None:
+    cfg = make_config()
+    assert cfg.bridge_enabled and cfg.ws_host == "127.0.0.1"
+    assert "tauri://localhost" in cfg.bridge_origins
+    assert cfg.bridge_auth_timeout_ms == 3000 and cfg.bridge_face_stride == 2
+
+
+@pytest.mark.parametrize(
+    "key,value",
+    [
+        ("GESTRA_BRIDGE_ORIGINS", "*"),
+        ("GESTRA_BRIDGE_ORIGINS", "tauri://localhost,https://*.example"),
+        ("GESTRA_BRIDGE_ORIGINS", " , "),
+        ("GESTRA_BRIDGE_AUTH_TIMEOUT_MS", "50"),
+        ("GESTRA_BRIDGE_TELEMETRY_HZ", "0"),
+        ("GESTRA_BRIDGE_FACE_STRIDE", "0"),
+    ],
+)
+def test_bridge_invalid_values(key: str, value: str) -> None:
+    with pytest.raises(ConfigError, match=key):
+        make_config(**{key: value})
