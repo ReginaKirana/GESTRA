@@ -160,8 +160,12 @@ class AudioRecorder:
         sample_rate: int,
         max_seconds: float,
         stream_factory: StreamFactory = _sounddevice_stream,
+        energy_threshold: float = 0.01,
     ) -> None:
         self.sample_rate = sample_rate
+        self.energy_threshold = energy_threshold
+        self._voiced = 0  # samples in blocks louder than the threshold
+        self._trailing_silence = 0  # samples since the last loud block
         self.max_samples = int(sample_rate * max_seconds)
         self._factory = stream_factory
         self._stream: Any = None
@@ -186,15 +190,31 @@ class AudioRecorder:
         """True once the max duration is reached."""
         return self._samples >= self.max_samples
 
+    @property
+    def voiced_ms(self) -> float:
+        """Milliseconds of audio above the VAD energy threshold so far."""
+        return self._voiced * 1000.0 / self.sample_rate
+
+    @property
+    def trailing_silence_ms(self) -> float:
+        """Milliseconds of quiet audio since the last loud block."""
+        return self._trailing_silence * 1000.0 / self.sample_rate
+
     def _callback(self, indata: np.ndarray, frames: int, time_info: Any, status: Any) -> None:
         mono = np.asarray(indata, dtype=np.float32).reshape(-1)
+        level = float(np.sqrt(np.mean(mono**2))) if mono.size else 0.0
         with self._lock:
             room = self.max_samples - self._samples
             if room > 0:
                 chunk = mono[:room].copy()
                 self._chunks.append(chunk)
                 self._samples += chunk.size
-        self.level = float(np.sqrt(np.mean(mono**2))) if mono.size else 0.0
+                if level >= self.energy_threshold:
+                    self._voiced += chunk.size
+                    self._trailing_silence = 0
+                else:
+                    self._trailing_silence += chunk.size
+        self.level = level
 
     def start(self) -> None:
         """Open the microphone and start buffering."""
@@ -202,6 +222,7 @@ class AudioRecorder:
             return
         with self._lock:
             self._chunks, self._samples = [], 0
+            self._voiced = self._trailing_silence = 0
         try:
             stream = self._factory(
                 samplerate=self.sample_rate, channels=1, dtype="float32", callback=self._callback
@@ -227,8 +248,57 @@ class AudioRecorder:
         with self._lock:
             audio = np.concatenate(self._chunks) if self._chunks else np.zeros(0, np.float32)
             self._chunks, self._samples = [], 0
+            self._voiced = self._trailing_silence = 0
         self.level = 0.0
         return audio
+
+
+# --------------------------------------------------------------------- VAD
+class EnergyVAD:
+    """Simple frame-energy voice activity detector (pure numpy, in memory).
+
+    Runs before Whisper: clips without speech are dropped (Whisper tends to hallucinate
+    phrases such as "Terima kasih." on silence) and leading/trailing silence is trimmed,
+    which also shortens transcription time. Silero VAD inside faster-whisper still runs
+    afterwards as a second filter.
+    """
+
+    def __init__(
+        self,
+        sample_rate: int,
+        energy_threshold: float,
+        min_speech_ms: float,
+        frame_ms: float = 30.0,
+        pad_ms: float = 200.0,
+    ) -> None:
+        self.sample_rate = sample_rate
+        self.energy_threshold = energy_threshold
+        self.min_speech_ms = min_speech_ms
+        self.frame = max(1, int(sample_rate * frame_ms / 1000.0))
+        self.pad = int(sample_rate * pad_ms / 1000.0)
+
+    def voiced_frames(self, audio: np.ndarray) -> np.ndarray:
+        """Boolean mask: which `frame_ms` frames are louder than the threshold."""
+        n = audio.size // self.frame
+        if n == 0:
+            return np.zeros(0, dtype=bool)
+        frames = audio[: n * self.frame].astype(np.float32).reshape(n, self.frame)
+        rms = np.sqrt(np.mean(frames**2, axis=1))
+        return rms >= self.energy_threshold
+
+    def speech_ms(self, audio: np.ndarray) -> float:
+        """Total milliseconds of voiced frames."""
+        return float(self.voiced_frames(audio).sum()) * self.frame * 1000.0 / self.sample_rate
+
+    def trim(self, audio: np.ndarray) -> np.ndarray | None:
+        """Audio from first to last voiced frame (+ padding), or None if no speech."""
+        mask = self.voiced_frames(audio)
+        voiced = np.flatnonzero(mask)
+        if voiced.size == 0 or self.speech_ms(audio) < self.min_speech_ms:
+            return None
+        start = max(0, int(voiced[0]) * self.frame - self.pad)
+        end = min(audio.size, (int(voiced[-1]) + 1) * self.frame + self.pad)
+        return audio[start:end]
 
 
 def encode_wav(audio: np.ndarray, sample_rate: int) -> bytes:

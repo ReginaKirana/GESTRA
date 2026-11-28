@@ -20,7 +20,7 @@ import numpy as np
 
 from agent.offline_matcher import interpret_confirmation
 from agent.router import Router
-from agent.stt import AudioRecorder, LocalSTT, MicrophoneError, encode_wav
+from agent.stt import AudioRecorder, EnergyVAD, LocalSTT, MicrophoneError, encode_wav
 from core.events import ActionRequest, ActionStatus, CommandIntent, ConfirmSource, VoiceState
 from executor.safety_gate import PendingConfirmation, SafetyGate
 from executor.tool_executor import ToolExecutor
@@ -73,6 +73,8 @@ class VoiceAssistant:
         stt_loader: Callable[[], LocalSTT] | None,
         send_audio: bool = False,
         sample_rate: int = 16000,
+        vad: EnergyVAD | None = None,
+        auto_stop_silence_ms: float = 1200.0,
     ) -> None:
         self.router = router
         self.executor = executor
@@ -82,6 +84,9 @@ class VoiceAssistant:
         self._stt: LocalSTT | None = None
         self.send_audio = send_audio
         self.sample_rate = sample_rate
+        self.vad = vad
+        self.auto_stop_silence_ms = auto_stop_silence_ms
+        self._toggle_mode = False  # recording started by HUD button/SPASI (not held key)
         self._lock = threading.Lock()
         self._status = AssistantStatus()
         self._audio_q: queue.Queue[np.ndarray | None] = queue.Queue()
@@ -149,10 +154,11 @@ class VoiceAssistant:
         """True once STT is loaded."""
         return self._stt is not None
 
-    def start_recording(self) -> None:
-        """Push-to-talk pressed."""
+    def start_recording(self, toggle: bool = False) -> None:
+        """Push-to-talk pressed (`toggle`: started by HUD button/SPASI, auto-stops)."""
         if self.recorder is None or self.recorder.recording:
             return
+        self._toggle_mode = toggle
         if not self.ready:
             self._update(message="STT belum siap.")
             return
@@ -174,11 +180,21 @@ class VoiceAssistant:
         if self.recorder is not None and self.recorder.recording:
             self.stop_recording()
         else:
-            self.start_recording()
+            self.start_recording(toggle=True)
 
     def poll(self) -> None:
-        """Call every frame: auto-stops a recording at the max duration."""
-        if self.recorder is not None and self.recorder.recording and self.recorder.full:
+        """Call every frame: auto-stops at the max duration, or (toggle mode) after
+        the user spoke and then stayed silent for `auto_stop_silence_ms`."""
+        rec = self.recorder
+        if rec is None or not rec.recording:
+            return
+        spoke_then_silent = (
+            self._toggle_mode
+            and self.vad is not None
+            and rec.voiced_ms >= self.vad.min_speech_ms
+            and rec.trailing_silence_ms >= self.auto_stop_silence_ms
+        )
+        if rec.full or spoke_then_silent:
             self.stop_recording()
 
     def respond(self, approved: bool, source: ConfirmSource) -> bool:
@@ -227,6 +243,13 @@ class VoiceAssistant:
                 break
             if self._stt is None:
                 continue
+            if self.vad is not None:
+                trimmed = self.vad.trim(audio)
+                if trimmed is None:
+                    del audio
+                    self._update(state=VoiceState.IDLE, message="Tidak ada suara terdeteksi.")
+                    continue
+                audio = trimmed
             try:
                 transcript = self._stt.transcribe(audio)
             except Exception as exc:  # noqa: BLE001

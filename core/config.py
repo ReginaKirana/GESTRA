@@ -94,6 +94,11 @@ class Config:
     stt_beam_size: int
     ptt_max_seconds: float
 
+    # Voice activity detection (Milestone 2)
+    vad_energy_threshold: float
+    vad_min_speech_ms: float
+    vad_silence_ms: float
+
     # Safety gate & executor (Milestone 2)
     confirm_timeout_s: float
     max_files_per_action: int
@@ -354,6 +359,18 @@ _SPECS: tuple[_Spec, ...] = (
     ),
     _Spec("GESTRA_STT_BEAM_SIZE", "stt_beam_size", _parse_int, "1", _between(1, 10), "1-10"),
     _Spec("GESTRA_PTT_MAX_SECONDS", "ptt_max_seconds", _parse_float, "10", _between(1, 60), "1-60"),
+    _Spec(
+        "GESTRA_VAD_ENERGY_THRESHOLD",
+        "vad_energy_threshold",
+        _parse_float,
+        "0.01",
+        lambda v: 0 < v < 1,
+        "> 0 dan < 1",
+    ),
+    _Spec(
+        "GESTRA_VAD_MIN_SPEECH_MS", "vad_min_speech_ms", _parse_float, "200", _non_negative, ">= 0"
+    ),
+    _Spec("GESTRA_VAD_SILENCE_MS", "vad_silence_ms", _parse_float, "1200", _positive, "> 0"),
     _Spec(
         "GESTRA_MAX_FILES_PER_ACTION",
         "max_files_per_action",

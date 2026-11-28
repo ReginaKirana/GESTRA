@@ -8,7 +8,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from agent.stt import AudioRecorder, LocalSTT, SttUnavailableError, encode_wav, keycode_for
+from agent.stt import (
+    AudioRecorder,
+    EnergyVAD,
+    LocalSTT,
+    SttUnavailableError,
+    encode_wav,
+    keycode_for,
+)
 
 
 class FakeStream:
@@ -98,3 +105,51 @@ def test_encode_wav_roundtrip() -> None:
 def test_missing_model_gives_friendly_error(tmp_path: Path) -> None:
     with pytest.raises(SttUnavailableError, match="download_models"):
         LocalSTT(tmp_path / "nope")
+
+
+# --------------------------------------------------------------------- VAD
+SR = 16000
+
+
+def _clip(*parts: tuple[float, float]) -> np.ndarray:
+    """Concatenate (seconds, amplitude) segments of a 220 Hz tone (0 = silence)."""
+    out = []
+    for seconds, amp in parts:
+        t = np.arange(int(SR * seconds)) / SR
+        out.append((amp * np.sin(2 * np.pi * 220 * t)).astype(np.float32))
+    return np.concatenate(out)
+
+
+def _vad(min_speech_ms: float = 200) -> EnergyVAD:
+    return EnergyVAD(SR, energy_threshold=0.01, min_speech_ms=min_speech_ms, pad_ms=100)
+
+
+def test_vad_rejects_silence_and_low_noise() -> None:
+    vad = _vad()
+    assert vad.trim(np.zeros(SR, np.float32)) is None
+    assert vad.trim(_clip((1.0, 0.005))) is None  # room noise below threshold
+    assert vad.trim(np.zeros(10, np.float32)) is None  # shorter than one frame
+
+
+def test_vad_rejects_clicks_shorter_than_min_speech() -> None:
+    assert _vad(min_speech_ms=200).trim(_clip((0.5, 0), (0.1, 0.2), (0.5, 0))) is None
+
+
+def test_vad_trims_leading_and_trailing_silence() -> None:
+    audio = _clip((1.0, 0), (0.6, 0.2), (1.0, 0))
+    trimmed = _vad().trim(audio)
+    assert trimmed is not None
+    # 0.6 s speech + 2 x 0.1 s padding, frame-rounded
+    assert 0.7 * SR <= trimmed.size <= 0.9 * SR
+    assert _vad().speech_ms(audio) == pytest.approx(600, abs=40)
+
+
+def test_recorder_tracks_voice_and_trailing_silence(recorder) -> None:
+    rec, streams = recorder
+    rec.start()
+    streams[0].feed(0.3, value=0.2)
+    assert rec.voiced_ms == pytest.approx(300) and rec.trailing_silence_ms == 0
+    streams[0].feed(0.4, value=0.0)
+    assert rec.trailing_silence_ms == pytest.approx(400)
+    rec.stop()
+    assert rec.voiced_ms == 0 and rec.trailing_silence_ms == 0

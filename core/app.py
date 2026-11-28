@@ -10,7 +10,7 @@ from collections.abc import Callable
 from agent.gemini_client import GeminiClient
 from agent.offline_matcher import OfflineMatcher, command_vocabulary, installed_apps
 from agent.router import Router
-from agent.stt import AudioRecorder, GlobalHotkey, LocalSTT
+from agent.stt import AudioRecorder, EnergyVAD, GlobalHotkey, LocalSTT
 from agent.tools import tool_declarations
 from core.assistant import VoiceAssistant
 from core.config import Config, stt_model_path, whisper_language
@@ -85,10 +85,16 @@ def _build_assistant(
         router=router,
         executor=executor,
         gate=gate,
-        recorder=AudioRecorder(cfg.audio_sample_rate, cfg.ptt_max_seconds),
+        recorder=AudioRecorder(
+            cfg.audio_sample_rate,
+            cfg.ptt_max_seconds,
+            energy_threshold=cfg.vad_energy_threshold,
+        ),
         stt_loader=load_stt,
         send_audio=cfg.send_audio,
         sample_rate=cfg.audio_sample_rate,
+        vad=EnergyVAD(cfg.audio_sample_rate, cfg.vad_energy_threshold, cfg.vad_min_speech_ms),
+        auto_stop_silence_ms=cfg.vad_silence_ms,
     )
 
     hint = "SPASI (di HUD)"
