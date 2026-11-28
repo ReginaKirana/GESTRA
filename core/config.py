@@ -72,6 +72,10 @@ class Config:
     blink_threshold: float
     blink_min_ms: float
     double_blink_window_ms: float
+    blink_click_enabled: bool
+    dwell_enabled: bool
+    dwell_time_ms: float
+    dwell_radius_px: float
     pinch_threshold: float
     gesture_hold_ms: float
     gesture_cooldown_ms: float
@@ -315,6 +319,19 @@ _SPECS: tuple[_Spec, ...] = (
         "800",
         _positive,
         "> 0",
+    ),
+    _Spec("GESTRA_BLINK_CLICK_ENABLED", "blink_click_enabled", _parse_bool, "false"),
+    _Spec("GESTRA_DWELL_ENABLED", "dwell_enabled", _parse_bool, "true"),
+    _Spec(
+        "GESTRA_DWELL_TIME_MS",
+        "dwell_time_ms",
+        _parse_float,
+        "1000",
+        _between(200, 5000),
+        "200-5000",
+    ),
+    _Spec(
+        "GESTRA_DWELL_RADIUS_PX", "dwell_radius_px", _parse_float, "25", _between(3, 200), "3-200"
     ),
     _Spec(
         "GESTRA_PINCH_THRESHOLD",

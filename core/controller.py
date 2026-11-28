@@ -11,6 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from core.config import Config
+from core.dwell import DwellClicker
 from core.events import (
     ControlMode,
     FaceObservation,
@@ -60,6 +61,9 @@ class ControllerStatus:
     scrolling: bool
     notification: str | None
     last_action: str
+    dwell_progress: float = 0.0  # 0..1, shown as a filling ring on the HUD
+    dwell_enabled: bool = False
+    blink_click_enabled: bool = False
 
 
 class Controller:
@@ -91,6 +95,10 @@ class Controller:
         self._last_ms: float | None = None
         self._notification: tuple[str, float] | None = None
         self.last_action = "-"
+        self.dwell = (
+            DwellClicker(cfg.dwell_time_ms, cfg.dwell_radius_px) if cfg.dwell_enabled else None
+        )
+        self._was_pending = False
 
     # ----------------------------------------------------------------- mode
     @property
@@ -137,6 +145,12 @@ class Controller:
         self.mapper.recalibrate()
         self.notify("Kalibrasi ulang: lihat ke tengah layar", now_ms)
 
+    def click_now(self, now_ms: float) -> None:
+        """Click at the cursor (voice command "klik")."""
+        self._exec(MouseCommand(MouseAction.CLICK), "klik (suara)", now_ms)
+        if self.dwell is not None:
+            self.dwell.suspend()  # no extra dwell click at the same spot
+
     def shutdown(self) -> None:
         """Release held buttons."""
         self._stop_motion()
@@ -181,7 +195,8 @@ class Controller:
             self._handle_gesture(event, dt_s, now_ms)
 
         eyes_closed = face.detected and face.eyes_closed
-        if self.blink.update(eyes_closed, now_ms) is not None:
+        double_blink = self.blink.update(eyes_closed, now_ms) is not None
+        if double_blink and self.cfg.blink_click_enabled:
             self._exec(MouseCommand(MouseAction.CLICK), "klik (kedip ganda)", now_ms)
 
         # Cursor follows the head, frozen while the eyes are closed so blink-clicks land.
@@ -192,6 +207,8 @@ class Controller:
                 self._exec(MouseCommand(MouseAction.MOVE, *target), "gerak", now_ms)
                 if self.mouse is not None and self.mode is ControlMode.ACTIVE:
                     self.cursor = self.mouse.position
+
+        self._update_dwell(face.detected and face.pose is not None, eyes_closed, now_ms)
 
         note = None
         if self._notification is not None:
@@ -213,7 +230,35 @@ class Controller:
             scrolling=self._scroll_ref_y is not None,
             notification=note,
             last_action=self.last_action,
+            dwell_progress=self.dwell.progress(now_ms) if self.dwell is not None else 0.0,
+            dwell_enabled=self.dwell is not None,
+            blink_click_enabled=self.cfg.blink_click_enabled,
         )
+
+    def _update_dwell(self, face_ok: bool, eyes_closed: bool, now_ms: float) -> None:
+        """Dwell click: only in a clickable mode, never while dragging/scrolling/gesturing."""
+        dwell = self.dwell
+        if dwell is None:
+            return
+        pending = self.confirmation is not None and bool(self.confirmation.pending())
+        new_prompt = pending and not self._was_pending
+        self._was_pending = pending
+        busy = (
+            self.dragging
+            or self._scroll_ref_y is not None
+            or self.gestures.state is not IntentState.IDLE
+            or self.mapper.calibrating
+        )
+        if new_prompt or busy or not face_ok or not self._can_act or self.cursor is None:
+            # A safety-gate dialog that pops up under a resting cursor must never be
+            # "clicked" by dwell: the user has to move the cursor there on purpose.
+            dwell.suspend()
+            return
+        if eyes_closed:
+            dwell.hold(now_ms)  # a natural blink neither resets nor completes the dwell
+            return
+        if dwell.update(self.cursor, now_ms):
+            self._exec(MouseCommand(MouseAction.CLICK), "klik (dwell)", now_ms)
 
     def _update_lighting(self, lighting: LightingStatus, now_ms: float) -> None:
         if lighting.is_low and not self.low_light:

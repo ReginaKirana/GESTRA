@@ -283,6 +283,16 @@ def draw_confirmation(img: np.ndarray, a: AssistantStatus) -> list[Button]:
     return [ya, batal]
 
 
+def draw_dwell_ring(img: np.ndarray, center: tuple[int, int], progress: float) -> None:
+    """Dwell-click progress: a ring that fills clockwise; full ring = click."""
+    if progress <= 0.0:
+        return
+    cv2.circle(img, center, 11, GREY, 1, cv2.LINE_AA)
+    end = int(360 * min(1.0, progress))
+    color = GREEN if progress >= 1.0 else AMBER
+    cv2.ellipse(img, center, (11, 11), -90, 0, end, color, 3, cv2.LINE_AA)
+
+
 class Hud:
     """Renders the HUD and returns pressed keys; clicks are read with `pop_clicks`."""
 
@@ -334,7 +344,9 @@ class Hud:
         for p in pts:
             cv2.circle(img, p, 2, WHITE, -1, cv2.LINE_AA)
 
-    def _draw_minimap(self, img: np.ndarray, cursor: tuple[float, float] | None) -> None:
+    def _draw_minimap(
+        self, img: np.ndarray, cursor: tuple[float, float] | None, dwell: float = 0.0
+    ) -> None:
         h, w = img.shape[:2]
         sw, sh = self.screen_size
         mw = 120
@@ -345,6 +357,7 @@ class Hud:
             cx = x0 + int(cursor[0] / sw * mw)
             cy = y0 + int(cursor[1] / sh * mh)
             cv2.circle(img, (cx, cy), 3, CYAN, -1, cv2.LINE_AA)
+            draw_dwell_ring(img, (cx, cy), dwell)
 
     def render(
         self,
@@ -420,8 +433,11 @@ class Hud:
             (f"Aksi terakhir: {status.last_action}", CYAN),
             (
                 "Kursor: "
-                + (f"({status.cursor[0]:.0f}, {status.cursor[1]:.0f})" if status.cursor else "-"),
-                WHITE,
+                + (f"({status.cursor[0]:.0f}, {status.cursor[1]:.0f})" if status.cursor else "-")
+                + (f"  dwell {status.dwell_progress * 100:3.0f}%" if status.dwell_enabled
+                   else "  dwell mati")
+                + ("" if status.blink_click_enabled else "  kedip-klik mati"),
+                AMBER if status.dwell_progress > 0 else WHITE,
             ),
         ]  # fmt: skip
         for i, (line, color) in enumerate(lines):
@@ -438,7 +454,7 @@ class Hud:
             msg = f"KALIBRASI: lihat ke tengah layar  {status.calibration_progress * 100:.0f}%"
             _text(img, msg, (w // 2 - 170, h // 2), AMBER, 0.55)
 
-        self._draw_minimap(img, status.cursor)
+        self._draw_minimap(img, status.cursor, status.dwell_progress)
 
         if status.notification:
             cv2.rectangle(img, (0, h - 50), (w, h - 26), (0, 0, 0), -1)
